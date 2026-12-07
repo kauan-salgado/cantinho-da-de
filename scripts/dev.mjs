@@ -1,7 +1,8 @@
 // Servidor local SIMULADO para ver as telas do pré-check-in funcionando, sem nada real:
 //   node scripts/dev.mjs [porta]        (porta padrão: 8099)
 //
-// - Serve só os arquivos .html, .js e .css da RAIZ do projeto (nada de pastas, .env etc.).
+// - Serve só os arquivos .html, .js e .css da RAIZ do projeto e as fotos .jpg da pasta
+//   imagens/ (nenhuma outra pasta, nada de .env etc.).
 // - Monta /api/pre-checkin, /api/cadastros, /api/links-do-portao, /api/passkey e
 //   /api/abrir-portao com os mesmos handlers que vão para o Netlify, mas com ambiente
 //   FALSO definido aqui embaixo.
@@ -48,9 +49,10 @@ const TIPOS = Object.freeze({
   html: 'text/html; charset=utf-8',
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
+  jpg: 'image/jpeg',
 });
 // Um nome de arquivo simples, direto na raiz: sem barra, sem "..", sem ponto no começo.
-const RE_ESTATICO = /^\/([A-Za-z0-9_-]+\.(html|js|css))$/;
+const RE_ESTATICO = /^\/([A-Za-z0-9_-]+\.(html|js|css)|imagens\/[A-Za-z0-9_-]+\.(jpg))$/;
 
 const json = (corpo, status = 200) =>
   new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
@@ -309,7 +311,7 @@ async function servirEstatico(caminho, saida) {
   if (achado) {
     try {
       const conteudo = await readFile(join(RAIZ, achado[1]));
-      saida.writeHead(200, cabecalhos(TIPOS[achado[2]]));
+      saida.writeHead(200, cabecalhos(TIPOS[achado[2] ?? achado[3]]));
       saida.end(conteudo);
       return;
     } catch {

@@ -83,6 +83,14 @@ ul, ol { list-style: none; }
   z-index: 0;
 }
 
+/* Tela em pé (celular): foto vertical da fachada, que a horizontal cortava pelos lados. */
+@media (orientation: portrait) and (max-width: 767px) {
+  #hero-bg {
+    background-image: url('imagens/fundo-celular.jpg');
+    background-position: center 40%;
+  }
+}
+
 #hero-overlay {
   position: absolute;
   inset: 0;
