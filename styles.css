@@ -339,6 +339,61 @@ main {
 
 .portao-status a { white-space: nowrap; }
 
+/* Face ID: painel para ativar este celular */
+.portao-button[hidden],
+.portao-link[hidden],
+.portao-ativar[hidden],
+.portao-ativar-campos[hidden] { display: none !important; }
+
+.portao-ativar-texto {
+  margin: 0 0 0.9rem;
+  color: var(--text);
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.portao-ativar-campos { margin-bottom: 0.9rem; }
+
+.portao-rotulo {
+  display: block;
+  margin: 0.7rem 0 0.3rem;
+  color: var(--muted);
+  font: 500 0.72rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.portao-campo {
+  width: 100%;
+  min-height: 48px;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: 400 1rem 'IBM Plex Mono', monospace; /* 16px: o iPhone não dá zoom ao focar */
+}
+
+.portao-campo:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+
+.portao-link {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0.5rem;
+  padding: 0.5rem;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 400 0.8rem 'IBM Plex Mono', monospace;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.portao-link:hover { color: var(--text); }
+.portao-link:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+
 @keyframes portao-entrar {
   from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
@@ -1657,6 +1712,34 @@ footer {
 }
 
 .cadastro-admin-acoes { display: grid; gap: 0.5rem; }
+
+/* Face ID do portão no painel do anfitrião */
+.aparelhos-admin { margin-top: 0.75rem; }
+.aparelhos-admin .cadastro-admin-pessoa .cadastro-admin-apagar { margin-top: 0.5rem; }
+
+.aparelhos-admin-convite { display: grid; gap: 0.5rem; }
+
+.aparelhos-admin-rotulo {
+  color: var(--muted);
+  font: 500 0.72rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.aparelhos-admin-campo {
+  width: 100%;
+  min-height: 48px;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: 400 1rem 'IBM Plex Mono', monospace;
+}
+
+.aparelhos-admin-campo:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+.aparelhos-admin-resultado { display: grid; gap: 0.5rem; }
+.aparelhos-admin-resultado:empty { display: none; }
 
 .cadastro-admin-botao {
   min-height: 48px;

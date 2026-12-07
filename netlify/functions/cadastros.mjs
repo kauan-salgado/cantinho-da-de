@@ -1,6 +1,10 @@
 // POST /api/cadastros  —  página privada do anfitrião (links.html), mesma senha dos links
 //   { senha, acao: "listar" }             → cadastros das reservas com saída de 2 dias atrás em diante
+//                                           e os celulares com Face ID ativado (aparelhos)
 //   { senha, acao: "apagar", reservaId }  → apaga a reserva e as pessoas (pedido de exclusão, LGPD)
+//   { senha, acao: "remover-aparelho", aparelhoId }       → a pessoa pode ativar outro celular
+//   { senha, acao: "link-ativacao", reservaId, nome }     → código de uso único para ativar o
+//                                           Face ID de quem não tem cadastro (família)
 //
 // Ordem: método → GATE_ADMIN_SECRET → corpo → senha → ação → Supabase configurado → Supabase.
 // Senha errada nunca chega ao banco. Esta resposta é a única que devolve CPF e contato.
@@ -13,6 +17,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { emBrasilia, falha, lerObjetoJson, responder } from './lib/http.mjs';
 import { reservaIdValido } from './lib/cadastro.mjs';
+import { TAMANHO_MAXIMO_ROTULO, criarAtivacao } from './lib/webauthn.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
 
 export const config = { path: '/api/cadastros' };
@@ -24,7 +29,19 @@ export const DIAS_APOS_A_SAIDA = 2;
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 const TAMANHO_MINIMO_SENHA = 16;
-const ACOES = new Set(['listar', 'apagar']);
+const ACOES = new Set(['listar', 'apagar', 'remover-aparelho', 'link-ativacao']);
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const limparNome = (texto) =>
+  typeof texto === 'string' ? texto.replace(/\s+/g, ' ').trim().slice(0, TAMANHO_MAXIMO_ROTULO) : '';
+
+// Devolve true se o pedido da ação está completo e bem formado.
+function pedidoValido(corpo) {
+  if (corpo.acao === 'apagar') return reservaIdValido(corpo.reservaId);
+  if (corpo.acao === 'remover-aparelho') return typeof corpo.aparelhoId === 'string' && RE_UUID.test(corpo.aparelhoId);
+  if (corpo.acao === 'link-ativacao') return reservaIdValido(corpo.reservaId) && limparNome(corpo.nome).length >= 2;
+  return true;
+}
 
 // Igual a links-do-portao.mjs: compara os SHA-256 (tamanho fixo, tempo constante, sem
 // vazar o tamanho da senha).
@@ -61,8 +78,22 @@ export function criarHandler({
     }
 
     if (!ACOES.has(corpo.acao)) return falha(400, 'acao_invalida');
-    if (corpo.acao === 'apagar' && !reservaIdValido(corpo.reservaId)) {
-      return falha(400, 'pedido_malformado');
+    if (!pedidoValido(corpo)) return falha(400, 'pedido_malformado');
+
+    // Não usa o banco: o código é assinado, e o "uso único" é conferido ao ativar.
+    if (corpo.acao === 'link-ativacao') {
+      if (!env.GATE_LINK_SECRET) {
+        log.error('cadastros: configuração ausente: GATE_LINK_SECRET');
+        return falha(500, 'configuracao_ausente');
+      }
+      const ativacao = criarAtivacao({
+        reservaId: corpo.reservaId,
+        rotulo: limparNome(corpo.nome),
+        agora: instante,
+        segredo: env.GATE_LINK_SECRET,
+      });
+      log.info(`cadastros: link de ativação gerado para a reserva ${corpo.reservaId} em ${emBrasilia(instante)}`);
+      return responder(200, { success: true, ativacao });
     }
 
     const problema = problemaDoSupabase(env);
@@ -84,10 +115,20 @@ export function criarHandler({
         return responder(200, { success: true });
       }
 
+      if (corpo.acao === 'remover-aparelho') {
+        await banco.removerPasskey(corpo.aparelhoId);
+        log.info(`cadastros: aparelho removido em ${emBrasilia(instante)}`);
+        return responder(200, { success: true });
+      }
+
       const saidaDesde = new Date(instante.getTime() - DIAS_APOS_A_SAIDA * DIA_MS);
       const reservas = await banco.listar({ saidaDesde });
-      log.info(`cadastros: consulta em ${emBrasilia(instante)}; ${reservas.length} reservas com cadastro`);
-      return responder(200, { success: true, reservas });
+      const aparelhos = await banco.listarPasskeys();
+      log.info(
+        `cadastros: consulta em ${emBrasilia(instante)}; ${reservas.length} reservas com cadastro, ` +
+          `${aparelhos.length} celulares ativados`,
+      );
+      return responder(200, { success: true, reservas, aparelhos });
     } catch (erro) {
       const detalhe = erro instanceof SupabaseErro ? `${erro.tipo}: ${erro.message}` : erro?.name;
       log.error(`cadastros: falha no cadastro ao ${corpo.acao} (${detalhe})`);
