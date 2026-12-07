@@ -3,7 +3,8 @@
 -- COMO RODAR (uma vez, no projeto do Supabase):
 --   1. Abra o painel do Supabase > seu projeto > SQL Editor > "New query".
 --   2. Cole ESTE ARQUIVO INTEIRO e clique em "Run".
---   3. Confira em Table Editor: tabelas `reservas` e `hospedes`, as duas com o selo
+--   3. Confira em Table Editor: tabelas `reservas`, `hospedes`, `passkeys`, `ativacoes_usadas` e
+--      `passkey_tentativas`, todas com o selo
 --      "RLS enabled" e NENHUMA política (é assim mesmo: ver abaixo).
 --   Pode rodar de novo sem medo: nada aqui apaga dado (só cria o que falta e recria a função).
 --
@@ -55,6 +56,71 @@ alter table public.hospedes enable row level security;
 
 revoke all on table public.reservas from anon, authenticated;
 revoke all on table public.hospedes from anon, authenticated;
+
+-- Face ID / biometria do portão (passkey, WebAuthn): uma linha por celular ativado.
+-- Guarda só a CHAVE PÚBLICA do aparelho; a biometria nunca sai do celular.
+--   * hóspede: `cpf` preenchido (o mesmo do pré-check-in); um celular por pessoa.
+--   * família / bloqueio manual: `ativacao` preenchida (código de uso único gerado
+--     pelo anfitrião no /links.html); o `unique` impede usar o mesmo link duas vezes.
+-- Não referencia `reservas`: link de família não tem cadastro. A limpeza é feita pela
+-- função registrar_pre_checkin (pessoa retirada da lista) e pelo "apagar" do servidor.
+create table if not exists public.passkeys (
+  id             uuid primary key default gen_random_uuid(),
+  reserva_id     text not null check (reserva_id ~ '^\d{1,12}-\d{1,12}$'),
+  cpf            text check (cpf is null or cpf ~ '^\d{11}$'),
+  ativacao       text unique check (ativacao is null or char_length(ativacao) between 16 and 64),
+  rotulo         text not null default '' check (char_length(rotulo) <= 80), -- nome mostrado ao anfitrião
+  -- O tamanho vai em char_length: o Postgres recusa repetição acima de 255 numa regex
+  -- (erro 2201B), e só reclama na hora do INSERT, não no CREATE TABLE.
+  credencial_id  text not null unique
+    constraint passkeys_credencial_id_check
+    check (credencial_id ~ '^[A-Za-z0-9_-]+$' and char_length(credencial_id) between 16 and 1400),
+  chave_publica  text not null -- SPKI em base64url
+    constraint passkeys_chave_publica_check
+    check (chave_publica ~ '^[A-Za-z0-9_-]+$' and char_length(chave_publica) between 60 and 1200),
+  algoritmo      integer not null check (algoritmo in (-7, -257)), -- ES256 ou RS256
+  criado_em      timestamptz not null default now(),
+  ultimo_uso     timestamptz,
+  check (cpf is not null or ativacao is not null),
+  unique (reserva_id, cpf)
+);
+
+create index if not exists passkeys_reserva_id_idx on public.passkeys (reserva_id);
+
+-- Bancos criados antes de 2026-12-07 têm as duas checagens na forma antiga (regex com
+-- {16,1400}), que recusava todo INSERT. Este bloco troca pelas de cima; pode rodar de novo.
+alter table public.passkeys drop constraint if exists passkeys_credencial_id_check;
+alter table public.passkeys add constraint passkeys_credencial_id_check
+  check (credencial_id ~ '^[A-Za-z0-9_-]+$' and char_length(credencial_id) between 16 and 1400);
+alter table public.passkeys drop constraint if exists passkeys_chave_publica_check;
+alter table public.passkeys add constraint passkeys_chave_publica_check
+  check (chave_publica ~ '^[A-Za-z0-9_-]+$' and char_length(chave_publica) between 60 and 1200);
+
+alter table public.passkeys enable row level security;
+revoke all on table public.passkeys from anon, authenticated;
+
+-- Convites já usados. Fica FORA da tabela passkeys de propósito: quando o anfitrião remove
+-- um celular ("Liberar novo aparelho"), o convite antigo continua queimado e não ativa outro.
+create table if not exists public.ativacoes_usadas (
+  codigo    text primary key check (char_length(codigo) between 16 and 64),
+  usado_em  timestamptz not null default now()
+);
+
+alter table public.ativacoes_usadas enable row level security;
+revoke all on table public.ativacoes_usadas from anon, authenticated;
+
+-- CPF errado ao ativar o Face ID. O servidor conta as da última hora POR RESERVA (não por
+-- IP) e trava a ativação por CPF depois de 5: é o que impede adivinhar o CPF de um hóspede.
+create table if not exists public.passkey_tentativas (
+  id          bigint generated always as identity primary key,
+  reserva_id  text not null check (reserva_id ~ '^\d{1,12}-\d{1,12}$'),
+  em          timestamptz not null default now()
+);
+
+create index if not exists passkey_tentativas_reserva_idx on public.passkey_tentativas (reserva_id, em);
+
+alter table public.passkey_tentativas enable row level security;
+revoke all on table public.passkey_tentativas from anon, authenticated;
 
 -- Gravação atômica do cadastro de uma reserva: cria/atualiza a reserva, apaga as pessoas
 -- antigas e insere as novas. Ou entra tudo, ou não muda nada. Reenviar substitui.
@@ -116,6 +182,14 @@ begin
   from jsonb_array_elements(p -> 'hospedes') with ordinality as t (h, posicao);
 
   get diagnostics v_total = row_count;
+
+  -- Quem saiu da lista perde o Face ID do portão; quem continua mantém o celular ativado.
+  delete from public.passkeys k
+  where k.reserva_id = v_id
+    and k.cpf is not null
+    and not exists (
+      select 1 from public.hospedes h where h.reserva_id = v_id and h.cpf = k.cpf
+    );
   return v_total;
 end;
 $$;

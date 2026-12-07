@@ -65,6 +65,17 @@
         <p class="wifi-label">Acesso à casa</p>
         <h2 class="portao-title" id="portao-titulo">Portão</h2>
         <button class="portao-button" id="portao-abrir" type="button">Abrir / fechar portão</button>
+        <div class="portao-ativar" id="portao-ativar" hidden>
+          <p class="portao-ativar-texto" id="portao-ativar-texto">Por segurança, o portão abre com o Face ID ou a digital do seu celular.</p>
+          <div class="portao-ativar-campos" id="portao-ativar-campos">
+            <label class="portao-rotulo" for="portao-cpf">Seu CPF (o mesmo do pré-check-in)</label>
+            <input class="portao-campo" id="portao-cpf" type="text" inputmode="numeric" autocomplete="off" maxlength="14" placeholder="000.000.000-00">
+            <p class="portao-quem" id="portao-quem" aria-live="polite" hidden></p>
+          </div>
+          <button class="portao-button" id="portao-ativar-botao" type="button">Ativar Face ID neste celular</button>
+          <button class="portao-link" id="portao-ja-ativei" type="button" hidden>Já ativei neste celular</button>
+        </div>
+        <button class="portao-link" id="portao-trocar" type="button" hidden>Ativar este celular</button>
         <p class="portao-status" id="portao-estado" aria-live="polite" aria-atomic="true"></p>
       </section>
 

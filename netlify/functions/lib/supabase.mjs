@@ -13,13 +13,22 @@ export const MAXIMO_RESERVAS_LISTADAS = 200;
 
 const FUNCAO_REGISTRAR = 'rpc/registrar_pre_checkin';
 const RE_CODIGO = /^[A-Z0-9]{5,8}$/;
+const RE_CREDENCIAL = /^[A-Za-z0-9_-]{16,1400}$/;
+const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export class SupabaseErro extends Error {
   /** @param {'configuracao'|'rede'|'http'|'resposta'|'pedido'} tipo */
-  constructor(tipo, mensagem) {
+  constructor(tipo, mensagem, { status = null, codigo = null } = {}) {
     super(mensagem);
     this.name = 'SupabaseErro';
     this.tipo = tipo;
+    this.status = status;
+    this.codigo = codigo;
+  }
+
+  /** O banco recusou por já existir uma linha igual (unique). */
+  get duplicado() {
+    return this.status === 409 || this.codigo === '23505';
   }
 }
 
@@ -79,7 +88,10 @@ export function criarClienteSupabase({ url, chave, fetch: fetchFn = globalThis.f
     }
     if (!resposta.ok) {
       const codigo = await codigoDoErro(resposta);
-      throw new SupabaseErro('http', `HTTP ${resposta.status}${codigo ? ` (${codigo})` : ''}`);
+      throw new SupabaseErro('http', `HTTP ${resposta.status}${codigo ? ` (${codigo})` : ''}`, {
+        status: resposta.status,
+        codigo,
+      });
     }
     return resposta;
   }
@@ -154,11 +166,156 @@ export function criarClienteSupabase({ url, chave, fetch: fetchFn = globalThis.f
         }));
     },
 
-    /** Apaga a reserva; as pessoas vão junto (on delete cascade). Não reclama se já não existia. */
+    /**
+     * Apaga a reserva; as pessoas vão junto (on delete cascade), e também os celulares
+     * ativados com CPF. Os ativados por link do anfitrião (família) ficam: não são cadastro.
+     * Não reclama se já não existia.
+     */
     async apagar(id) {
       exigirId(id);
+      const aparelhos = new URLSearchParams({ reserva_id: `eq.${id}`, cpf: 'not.is.null' });
+      await chamar('DELETE', `passkeys?${aparelhos}`, { prefer: 'return=minimal' });
       const consulta = new URLSearchParams({ id: `eq.${id}` });
       await chamar('DELETE', `reservas?${consulta}`, { prefer: 'return=minimal' });
+    },
+
+    // ── Face ID do portão (tabela passkeys) ──────────────────────────────────────────
+
+    /**
+     * O que a tela do portão precisa, SEM nomes: quantas pessoas estão na lista, quantas
+     * já ativaram o celular e os identificadores das credenciais da reserva.
+     */
+    async situacaoDoFaceId(id) {
+      exigirId(id);
+      const pessoasQ = new URLSearchParams({ select: 'cpf', reserva_id: `eq.${id}` });
+      const chavesQ = new URLSearchParams({ select: 'credencial_id,cpf', reserva_id: `eq.${id}` });
+      const [pessoas, chaves] = await Promise.all([
+        chamar('GET', `hospedes?${pessoasQ}`).then(lerLista),
+        chamar('GET', `passkeys?${chavesQ}`).then(lerLista),
+      ]);
+      const comCelular = new Set(chaves.map((k) => k?.cpf).filter(Boolean));
+      const cpfs = pessoas.map((p) => p?.cpf).filter((cpf) => typeof cpf === 'string');
+      return {
+        cadastrados: cpfs.length,
+        ativados: cpfs.filter((cpf) => comCelular.has(cpf)).length,
+        credenciais: chaves.map((k) => k?.credencial_id).filter((c) => RE_CREDENCIAL.test(c ?? '')),
+      };
+    },
+
+    /**
+     * A pessoa da lista DESTA reserva com este CPF, e se ela já tem celular ativado.
+     * null se o CPF não está na reserva.
+     */
+    async buscarHospedePorCpf(id, cpf) {
+      exigirId(id);
+      if (typeof cpf !== 'string' || !/^\d{11}$/.test(cpf)) throw new SupabaseErro('pedido', 'CPF inválido');
+      const pessoaQ = new URLSearchParams({ select: 'nome,cpf', reserva_id: `eq.${id}`, cpf: `eq.${cpf}`, limit: '1' });
+      const chaveQ = new URLSearchParams({ select: 'id', reserva_id: `eq.${id}`, cpf: `eq.${cpf}`, limit: '1' });
+      const [[pessoa], chaves] = await Promise.all([
+        chamar('GET', `hospedes?${pessoaQ}`).then(lerLista),
+        chamar('GET', `passkeys?${chaveQ}`).then(lerLista),
+      ]);
+      if (pessoa?.cpf !== cpf) return null;
+      return { nome: typeof pessoa.nome === 'string' ? pessoa.nome : '', cpf, ativado: chaves.length > 0 };
+    },
+
+    /**
+     * Grava o celular ativado. Lança SupabaseErro com `duplicado` verdadeiro se a pessoa
+     * já tem celular, se o link de ativação já foi usado ou se a credencial já existe.
+     */
+    async gravarPasskey({ reservaId, cpf = null, ativacao = null, rotulo, credencialId, chavePublica, algoritmo }) {
+      exigirId(reservaId);
+      await chamar('POST', 'passkeys', {
+        prefer: 'return=minimal',
+        corpo: {
+          reserva_id: reservaId,
+          cpf,
+          ativacao,
+          rotulo: String(rotulo ?? '').slice(0, 80),
+          credencial_id: credencialId,
+          chave_publica: chavePublica,
+          algoritmo,
+        },
+      });
+    },
+
+    /** Queima o convite. Lança SupabaseErro `duplicado` se ele já foi usado alguma vez. */
+    async queimarAtivacao(codigo) {
+      if (typeof codigo !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(codigo)) {
+        throw new SupabaseErro('pedido', 'código de ativação inválido');
+      }
+      await chamar('POST', 'ativacoes_usadas', { prefer: 'return=minimal', corpo: { codigo } });
+    },
+
+    /** Quantos CPFs errados esta reserva teve desde `desde` (conta no máximo `teto`). */
+    async contarTentativas(id, desde, teto) {
+      exigirId(id);
+      const consulta = new URLSearchParams({
+        select: 'id',
+        reserva_id: `eq.${id}`,
+        em: `gte.${desde.toISOString()}`,
+        limit: String(teto),
+      });
+      return (await lerLista(await chamar('GET', `passkey_tentativas?${consulta}`))).length;
+    },
+
+    async anotarTentativa(id) {
+      exigirId(id);
+      await chamar('POST', 'passkey_tentativas', { prefer: 'return=minimal', corpo: { reserva_id: id } });
+    },
+
+    /** Chave pública de uma credencial DESTA reserva; null se não existe. */
+    async buscarPasskey(id, credencialId) {
+      exigirId(id);
+      if (typeof credencialId !== 'string' || !RE_CREDENCIAL.test(credencialId)) return null;
+      const consulta = new URLSearchParams({
+        select: 'chave_publica,algoritmo,rotulo',
+        reserva_id: `eq.${id}`,
+        credencial_id: `eq.${credencialId}`,
+        limit: '1',
+      });
+      const [linha] = await lerLista(await chamar('GET', `passkeys?${consulta}`));
+      if (typeof linha?.chave_publica !== 'string') return null;
+      return { chavePublica: linha.chave_publica, algoritmo: linha.algoritmo, rotulo: linha.rotulo ?? '' };
+    },
+
+    /** Anota o último uso (para o anfitrião ver quem abriu). */
+    async marcarUsoDaPasskey(credencialId, instante) {
+      if (typeof credencialId !== 'string' || !RE_CREDENCIAL.test(credencialId)) return;
+      const consulta = new URLSearchParams({ credencial_id: `eq.${credencialId}` });
+      await chamar('PATCH', `passkeys?${consulta}`, {
+        prefer: 'return=minimal',
+        corpo: { ultimo_uso: instante.toISOString() },
+      });
+    },
+
+    /** Celulares ativados, para o painel do anfitrião. Sem a chave e sem o CPF. */
+    async listarPasskeys() {
+      const consulta = new URLSearchParams({
+        select: 'id,reserva_id,rotulo,cpf,criado_em,ultimo_uso',
+        order: 'criado_em.asc',
+        limit: '500',
+      });
+      const lista = await lerLista(await chamar('GET', `passkeys?${consulta}`));
+      return lista
+        .filter((k) => reservaIdValido(k?.reserva_id) && RE_UUID.test(k?.id ?? ''))
+        .map((k) => ({
+          id: k.id,
+          reservaId: k.reserva_id,
+          nome: k.rotulo ?? '',
+          tipo: k.cpf ? 'hospede' : 'convidado',
+          ativadoEm: instanteIso(k.criado_em),
+          ultimoUso: k.ultimo_uso ? instanteIso(k.ultimo_uso) : null,
+        }));
+    },
+
+    /** Remove um celular: a pessoa pode ativar outro. Não reclama se já não existia. */
+    async removerPasskey(id) {
+      if (typeof id !== 'string' || !RE_UUID.test(id)) {
+        throw new SupabaseErro('pedido', 'identificador de aparelho inválido');
+      }
+      const consulta = new URLSearchParams({ id: `eq.${id}` });
+      await chamar('DELETE', `passkeys?${consulta}`, { prefer: 'return=minimal' });
     },
   };
 }

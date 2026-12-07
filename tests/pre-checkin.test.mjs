@@ -5,6 +5,7 @@ import { criarHandler as criarCadastros, config as configCadastros } from '../ne
 import { criarHandler as criarPortao } from '../netlify/functions/abrir-portao.mjs';
 import { criarToken } from '../netlify/functions/lib/token.mjs';
 import { reservaId, segredoCadastro } from '../netlify/functions/lib/cadastro.mjs';
+import { lerAtivacao } from '../netlify/functions/lib/webauthn.mjs';
 import { criarClienteSupabase, problemaDoSupabase, SupabaseErro } from '../netlify/functions/lib/supabase.mjs';
 
 // Valores obviamente falsos.
@@ -250,9 +251,31 @@ describe('cadastros (anfitrião)', () => {
         { nome: 'Maria de Teste', cpf: CPF_A, responsavel: true, ordem: 1, whatsapp: '61999990000', email: 'maria@exemplo.invalid', aceita_ofertas: true },
       ],
     };
-    const { handler, chamadas, linhas } = montar(criarCadastros, { respostas: [() => json([linha, { id: 'lixo' }])] });
+    const aparelho = {
+      id: '0b8f6c1e-2a4d-4c59-9d2e-7a1b3c4d5e6f',
+      reserva_id: ID,
+      rotulo: 'Maria de Teste',
+      cpf: CPF_A,
+      criado_em: '2026-12-02T12:00:00+00:00',
+      ultimo_uso: null,
+    };
+    const { handler, chamadas, linhas } = montar(criarCadastros, {
+      respostas: [() => json([linha, { id: 'lixo' }]), () => json([aparelho, { id: 'lixo' }])],
+    });
     const r = await pedir(handler, '/api/cadastros', { senha: SENHA, acao: 'listar' });
     assert.equal(r.status, 200);
+    // Aparelhos: sem CPF e sem a chave; só o que o anfitrião precisa ver.
+    assert.deepEqual(r.corpo.aparelhos, [
+      {
+        id: aparelho.id,
+        reservaId: ID,
+        nome: 'Maria de Teste',
+        tipo: 'hospede',
+        ativadoEm: '2026-12-02T12:00:00.000Z',
+        ultimoUso: null,
+      },
+    ]);
+    assert.equal(new URL(chamadas[1].url).pathname, '/rest/v1/passkeys');
     assert.equal(r.corpo.reservas.length, 1);
     const [reserva] = r.corpo.reservas;
     assert.deepEqual([reserva.reservaId, reserva.entrada, reserva.chegada], [ID, ENTRADA.toISOString(), '15:30']);
@@ -265,12 +288,53 @@ describe('cadastros (anfitrião)', () => {
     semSegredos(linhas);
   });
 
-  test('"apagar" manda DELETE só da reserva pedida', async () => {
-    const { handler, chamadas } = montar(criarCadastros, { respostas: [() => new Response(null, { status: 204 })] });
+  test('"apagar" manda DELETE só da reserva pedida, e dos celulares ativados com CPF', async () => {
+    const vazio = () => new Response(null, { status: 204 });
+    const { handler, chamadas } = montar(criarCadastros, { respostas: [vazio, vazio] });
     const r = await pedir(handler, '/api/cadastros', { senha: SENHA, acao: 'apagar', reservaId: ID });
     assert.deepEqual(r, { status: 200, corpo: { success: true } });
+    assert.deepEqual(chamadas.map((c) => c.init.method), ['DELETE', 'DELETE']);
+    const aparelhos = new URL(chamadas[0].url);
+    assert.equal(aparelhos.pathname, '/rest/v1/passkeys');
+    assert.equal(aparelhos.searchParams.get('reserva_id'), `eq.${ID}`);
+    assert.equal(aparelhos.searchParams.get('cpf'), 'not.is.null');
+    assert.equal(new URL(chamadas[1].url).search, `?id=eq.${ID}`);
+  });
+
+  test('"remover-aparelho" apaga só o aparelho pedido', async () => {
+    const aparelhoId = '0b8f6c1e-2a4d-4c59-9d2e-7a1b3c4d5e6f';
+    const { handler, chamadas } = montar(criarCadastros, { respostas: [() => new Response(null, { status: 204 })] });
+    const r = await pedir(handler, '/api/cadastros', { senha: SENHA, acao: 'remover-aparelho', aparelhoId });
+    assert.deepEqual(r, { status: 200, corpo: { success: true } });
     assert.equal(chamadas[0].init.method, 'DELETE');
-    assert.equal(new URL(chamadas[0].url).search, `?id=eq.${ID}`);
+    assert.equal(new URL(chamadas[0].url).pathname, '/rest/v1/passkeys');
+    assert.equal(new URL(chamadas[0].url).search, `?id=eq.${aparelhoId}`);
+  });
+
+  test('"remover-aparelho" e "link-ativacao" recusam pedido malformado sem tocar no banco', async () => {
+    const ruins = [
+      { acao: 'remover-aparelho' },
+      { acao: 'remover-aparelho', aparelhoId: "x' or 1=1" },
+      { acao: 'link-ativacao', reservaId: ID },
+      { acao: 'link-ativacao', reservaId: ID, nome: ' ' },
+      { acao: 'link-ativacao', reservaId: 'lixo', nome: 'Tia Ana' },
+    ];
+    for (const corpo of ruins) {
+      const { handler, chamadas } = montar(criarCadastros);
+      const r = await pedir(handler, '/api/cadastros', { senha: SENHA, ...corpo });
+      assert.deepEqual([r.status, r.corpo.error, chamadas.length], [400, 'pedido_malformado', 0]);
+    }
+  });
+
+  test('"link-ativacao" devolve um código que vale para aquela reserva, sem usar o banco', async () => {
+    const { handler, chamadas, linhas } = montar(criarCadastros);
+    const r = await pedir(handler, '/api/cadastros', { senha: SENHA, acao: 'link-ativacao', reservaId: ID, nome: '  Tia   Ana ' });
+    assert.equal(r.status, 200);
+    assert.equal(chamadas.length, 0);
+    const lida = lerAtivacao(r.corpo.ativacao, { reservaId: ID, agora: ANTES, segredo: ENV.GATE_LINK_SECRET });
+    assert.equal(lida.rotulo, 'Tia Ana');
+    assert.equal(lerAtivacao(r.corpo.ativacao, { reservaId: '1-2', agora: ANTES, segredo: ENV.GATE_LINK_SECRET }), null);
+    semSegredos(linhas);
   });
 
   test('502 quando o banco falha', async () => {

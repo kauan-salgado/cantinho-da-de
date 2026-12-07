@@ -1,13 +1,18 @@
 // Servidor local SIMULADO para ver as telas do pré-check-in funcionando, sem nada real:
 //   node scripts/dev.mjs [porta]        (porta padrão: 8099)
 //
-// - Serve só os arquivos .html, .js e .css da RAIZ do projeto (nada de pastas, .env etc.).
-// - Monta /api/pre-checkin, /api/cadastros e /api/links-do-portao com os mesmos handlers
-//   que vão para o Netlify, mas com ambiente FALSO definido aqui embaixo.
+// - Serve só os arquivos .html, .js e .css da RAIZ do projeto e as fotos .jpg da pasta
+//   imagens/ (nenhuma outra pasta, nada de .env etc.).
+// - Monta /api/pre-checkin, /api/cadastros, /api/links-do-portao, /api/passkey e
+//   /api/abrir-portao com os mesmos handlers que vão para o Netlify, mas com ambiente
+//   FALSO definido aqui embaixo.
 // - O "Supabase" é uma lista em memória e o "calendário do Airbnb" são duas reservas
 //   inventadas: os dois são um `fetch` falso. Qualquer outra chamada de rede é recusada.
 // - Não lê o .env e não fala com a internet. Fechou o servidor, os cadastros somem.
-// - /api/abrir-portao NÃO é montado: daqui não se chega perto do portão de verdade.
+// - O "portão" é uma Tuya de mentira que só responde "ok": daqui não se chega perto do
+//   portão de verdade. Serve para testar o Face ID (ativar o celular e "abrir").
+// - Para o Face ID, abra pelo endereço http://localhost:<porta> (o navegador não aceita
+//   biometria em endereço numérico como 127.0.0.1).
 
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -16,6 +21,9 @@ import { fileURLToPath } from 'node:url';
 import { criarHandler as criarPreCheckin } from '../netlify/functions/pre-checkin.mjs';
 import { criarHandler as criarCadastros } from '../netlify/functions/cadastros.mjs';
 import { criarHandler as criarLinks } from '../netlify/functions/links-do-portao.mjs';
+import { criarHandler as criarPasskey } from '../netlify/functions/passkey.mjs';
+import { criarHandler as criarPortao } from '../netlify/functions/abrir-portao.mjs';
+import { URL_BASE_TUYA } from '../netlify/functions/lib/tuya.mjs';
 import { criarToken, instanteEmSaoPaulo } from '../netlify/functions/lib/token.mjs';
 import { segredoCadastro } from '../netlify/functions/lib/cadastro.mjs';
 
@@ -32,20 +40,27 @@ export const ENV_FALSO = Object.freeze({
   AIRBNB_ICAL_URL: 'https://calendario.falso.invalid/dev.ics',
   SUPABASE_URL: 'https://supabase.falso.invalid',
   SUPABASE_SERVICE_ROLE_KEY: 'chave-falsa-de-servico-so-para-o-dev-local',
+  TUYA_ACCESS_ID: 'id-falso-da-tuya',
+  TUYA_ACCESS_SECRET: 'segredo-falso-da-tuya',
+  TUYA_DEVICE_ID: 'portao-de-mentira',
 });
 
 const TIPOS = Object.freeze({
   html: 'text/html; charset=utf-8',
   js: 'text/javascript; charset=utf-8',
   css: 'text/css; charset=utf-8',
+  jpg: 'image/jpeg',
 });
 // Um nome de arquivo simples, direto na raiz: sem barra, sem "..", sem ponto no começo.
-const RE_ESTATICO = /^\/([A-Za-z0-9_-]+\.(html|js|css))$/;
+const RE_ESTATICO = /^\/([A-Za-z0-9_-]+\.(html|js|css)|imagens\/[A-Za-z0-9_-]+\.(jpg))$/;
 
 const json = (corpo, status = 200) =>
   new Response(JSON.stringify(corpo), { status, headers: { 'content-type': 'application/json' } });
 
-/** Duas reservas inventadas: daqui a 3 dias (2 noites) e daqui a 10 dias (3 noites). */
+/**
+ * Três reservas inventadas: uma em andamento (de ontem até daqui a 2 dias, para o portão
+ * "abrir"), outra daqui a 3 dias (2 noites) e outra daqui a 10 dias (3 noites).
+ */
 export function reservasFalsas(agora = new Date()) {
   const hoje = new Date(agora.getTime() - 3 * 60 * 60 * 1000); // dia em Brasília (UTC−3)
   const dia = (mais) =>
@@ -53,6 +68,7 @@ export function reservasFalsas(agora = new Date()) {
       .toISOString()
       .slice(0, 10);
   return [
+    { entrada: dia(-1), saida: dia(2) },
     { entrada: dia(3), saida: dia(5) },
     { entrada: dia(10), saida: dia(13) },
   ];
@@ -106,6 +122,53 @@ function aplicarSelect(reserva, select) {
  */
 export function criarSupabaseFalso({ url, chave }) {
   const reservas = new Map();
+  const passkeys = [];
+  const usadas = new Set();
+  const tentativas = [];
+
+  // Filtros "coluna=eq.valor" e "coluna=not.is.null" do PostgREST, só o que é usado.
+  const confere = (linha, consulta) =>
+    [...consulta.entries()]
+      .filter(([coluna]) => !['select', 'order', 'limit'].includes(coluna))
+      .every(([coluna, filtro]) => {
+        if (filtro === 'not.is.null') return linha[coluna] !== null && linha[coluna] !== undefined;
+        return filtro.startsWith('eq.') && String(linha[coluna]) === filtro.slice(3);
+      });
+
+  function tabelaPasskeys(metodo, consulta, corpo) {
+    if (metodo === 'GET') {
+      return json(passkeys.filter((k) => confere(k, consulta)).map((k) => escolher(k, (consulta.get('select') || '*').split(','))));
+    }
+    if (metodo === 'POST') {
+      const nova = JSON.parse(corpo ?? '{}');
+      const repetida = passkeys.some(
+        (k) =>
+          k.credencial_id === nova.credencial_id ||
+          (nova.ativacao && k.ativacao === nova.ativacao) ||
+          (nova.cpf && k.reserva_id === nova.reserva_id && k.cpf === nova.cpf),
+      );
+      if (repetida) return json({ code: '23505' }, 409);
+      passkeys.push({
+        id: crypto.randomUUID(),
+        cpf: null,
+        ativacao: null,
+        ultimo_uso: null,
+        ...nova,
+        criado_em: new Date().toISOString(),
+      });
+      return new Response(null, { status: 201 });
+    }
+    if ([...consulta.keys()].length === 0) return json({ code: '21000' }, 400); // sem filtro
+    if (metodo === 'PATCH') {
+      for (const k of passkeys.filter((x) => confere(x, consulta))) Object.assign(k, JSON.parse(corpo ?? '{}'));
+      return new Response(null, { status: 204 });
+    }
+    if (metodo === 'DELETE') {
+      for (const k of passkeys.filter((x) => confere(x, consulta))) passkeys.splice(passkeys.indexOf(k), 1);
+      return new Response(null, { status: 204 });
+    }
+    return json({ code: 'PGRST205' }, 404);
+  }
   const base = `${url}/rest/v1/`;
 
   function registrar(p) {
@@ -165,6 +228,35 @@ export function criarSupabaseFalso({ url, chave }) {
     if (recurso === 'reservas' && metodo === 'GET') {
       return json(filtrar(searchParams).map((r) => aplicarSelect(r, searchParams.get('select'))));
     }
+    if (recurso === 'passkeys') return tabelaPasskeys(metodo, searchParams, init.body);
+    if (recurso === 'ativacoes_usadas' && metodo === 'POST') {
+      const { codigo } = JSON.parse(init.body ?? '{}');
+      if (usadas.has(codigo)) return json({ code: '23505' }, 409);
+      usadas.add(codigo);
+      return new Response(null, { status: 201 });
+    }
+    if (recurso === 'passkey_tentativas' && metodo === 'POST') {
+      tentativas.push({ reserva_id: JSON.parse(init.body ?? '{}').reserva_id, em: new Date() });
+      return new Response(null, { status: 201 });
+    }
+    if (recurso === 'passkey_tentativas' && metodo === 'GET') {
+      const desde = new Date((searchParams.get('em') ?? '').replace(/^gte\./, ''));
+      return json(
+        tentativas
+          .filter((t) => `eq.${t.reserva_id}` === searchParams.get('reserva_id') && t.em >= desde)
+          .slice(0, Number(searchParams.get('limit') ?? 100))
+          .map(() => ({ id: 1 })),
+      );
+    }
+    if (recurso === 'hospedes' && metodo === 'GET') {
+      const todas = [...reservas.values()].flatMap((r) => r.hospedes);
+      return json(
+        todas
+          .filter((h) => confere(h, searchParams))
+          .sort((a, b) => a.ordem - b.ordem)
+          .map((h) => escolher(h, (searchParams.get('select') || '*').split(','))),
+      );
+    }
     if (recurso === 'reservas' && metodo === 'DELETE') {
       if (!searchParams.get('id')) return json({ code: '21000' }, 400); // DELETE sem filtro
       for (const r of filtrar(searchParams)) reservas.delete(r.id);
@@ -173,7 +265,7 @@ export function criarSupabaseFalso({ url, chave }) {
     return json({ code: 'PGRST205' }, 404);
   }
 
-  return { fetch: fetchFalso, reservas };
+  return { fetch: fetchFalso, reservas, passkeys };
 }
 
 /** O único `fetch` que os handlers recebem aqui: calendário falso, Supabase falso, e mais nada. */
@@ -185,6 +277,12 @@ export function criarRedeFalsa({ env = ENV_FALSO, agora = () => new Date() } = {
       return new Response(calendarioFalso(agora()), { headers: { 'content-type': 'text/calendar' } });
     }
     if (alvo.startsWith(`${env.SUPABASE_URL}/`)) return banco.fetch(alvo, init);
+    // Tuya de mentira: entrega um token e aceita qualquer comando. Nenhum portão se mexe.
+    if (alvo.startsWith(`${URL_BASE_TUYA}/`)) {
+      return alvo.includes('/token')
+        ? json({ success: true, result: { access_token: 'token-falso', expire_time: 7200 } })
+        : json({ success: true, result: true });
+    }
     throw new TypeError('rede bloqueada no dev local');
   };
   return { fetch: fetchFalso, banco };
@@ -213,7 +311,7 @@ async function servirEstatico(caminho, saida) {
   if (achado) {
     try {
       const conteudo = await readFile(join(RAIZ, achado[1]));
-      saida.writeHead(200, cabecalhos(TIPOS[achado[2]]));
+      saida.writeHead(200, cabecalhos(TIPOS[achado[2] ?? achado[3]]));
       saida.end(conteudo);
       return;
     } catch {
@@ -232,6 +330,8 @@ export function criarServidorDev({ env = ENV_FALSO, agora = () => new Date(), lo
     ['/api/pre-checkin', criarPreCheckin(dependencias)],
     ['/api/cadastros', criarCadastros(dependencias)],
     ['/api/links-do-portao', criarLinks(dependencias)],
+    ['/api/passkey', criarPasskey(dependencias)],
+    ['/api/abrir-portao', criarPortao({ ...dependencias, esperar: async () => {} })],
   ]);
 
   const servidor = createServer(async (pedido, saida) => {
@@ -301,15 +401,14 @@ function iniciar() {
     process.exit(1);
   });
   servidor.listen(porta, ENDERECO, () => {
-    const origem = `http://${ENDERECO}:${porta}`;
+    const origem = `http://localhost:${porta}`;
     const [primeira] = reservasFalsas();
-    const token = criarToken(
-      {
-        entrada: instanteEmSaoPaulo(primeira.entrada, '14:00'),
-        saida: instanteEmSaoPaulo(primeira.saida, '11:00'),
-      },
-      segredoCadastro(ENV_FALSO.GATE_LINK_SECRET),
-    );
+    const periodo = {
+      entrada: instanteEmSaoPaulo(primeira.entrada, '14:00'),
+      saida: instanteEmSaoPaulo(primeira.saida, '11:00'),
+    };
+    const token = criarToken(periodo, segredoCadastro(ENV_FALSO.GATE_LINK_SECRET));
+    const tokenPortao = criarToken(periodo, ENV_FALSO.GATE_LINK_SECRET);
     process.stdout.write(
       [
         '',
@@ -317,6 +416,10 @@ function iniciar() {
         '',
         `Pré-check-in da reserva falsa de ${primeira.entrada} a ${primeira.saida}:`,
         `  ${origem}/cadastro.html#reserva=${token}`,
+        '',
+        'Portão (de mentira) dessa mesma reserva, com Face ID / Touch ID:',
+        `  ${origem}/#portao=${tokenPortao}`,
+        '  (faça o pré-check-in acima primeiro: a ativação pede o CPF cadastrado)',
         '',
         'Página do anfitrião:',
         `  ${origem}/links.html`,

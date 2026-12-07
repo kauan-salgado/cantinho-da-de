@@ -134,7 +134,76 @@ export async function buscarCadastros(senha, fetchFn = globalThis.fetch) {
     enviadoEm: textoOuVazio(cadastro.enviadoEm),
     pessoas: cadastro.pessoas.map(lerPessoa),
   }));
-  return { ok: true, cadastros };
+  return { ok: true, cadastros, aparelhos: lerAparelhos(resultado.dados.aparelhos) };
+}
+
+// ── Face ID do portão: celulares ativados ──
+
+function lerAparelhos(lista) {
+  if (!Array.isArray(lista)) return [];
+  return lista
+    .filter((a) => typeof a?.id === 'string' && typeof a?.reservaId === 'string')
+    .map((a) => ({
+      id: a.id,
+      reservaId: a.reservaId,
+      nome: textoOuVazio(a.nome),
+      tipo: a.tipo === 'convidado' ? 'convidado' : 'hospede',
+      ativadoEm: textoOuVazio(a.ativadoEm),
+      ultimoUso: textoOuVazio(a.ultimoUso),
+    }));
+}
+
+export const aparelhosDaReserva = (aparelhos, reservaId) =>
+  (aparelhos ?? []).filter((aparelho) => aparelho.reservaId === reservaId);
+
+const formatadorDeMomento = new Intl.DateTimeFormat('pt-BR', {
+  timeZone: 'America/Sao_Paulo',
+  day: '2-digit',
+  month: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+});
+
+function momentoCurto(iso) {
+  const data = new Date(iso);
+  return iso && !Number.isNaN(data.getTime()) ? formatadorDeMomento.format(data).replace(',', '') : '';
+}
+
+/** Linhas de detalhe de um celular ativado, para o anfitrião. */
+export function detalhesDoAparelho(aparelho) {
+  const linhas = [aparelho.tipo === 'convidado' ? 'Convidado por você (sem cadastro)' : 'Hóspede do cadastro'];
+  const ativado = momentoCurto(aparelho.ativadoEm);
+  if (ativado) linhas.push(`Ativado em ${ativado}`);
+  const uso = momentoCurto(aparelho.ultimoUso);
+  linhas.push(uso ? `Abriu o portão pela última vez em ${uso}` : 'Ainda não abriu o portão');
+  return linhas;
+}
+
+/** Tira o celular da reserva: a pessoa precisa ativar de novo (no mesmo ou em outro aparelho). */
+export async function removerAparelho(senha, aparelhoId, fetchFn = globalThis.fetch) {
+  const resultado = await chamarCadastros({ senha, acao: 'remover-aparelho', aparelhoId }, fetchFn);
+  return resultado.ok ? { ok: true } : resultado;
+}
+
+/** Link do portão + convite de uso único para ativar o Face ID de quem não tem cadastro. */
+export async function pedirLinkDeAtivacao(senha, { reservaId, nome, linkDoPortao }, fetchFn = globalThis.fetch) {
+  const resultado = await chamarCadastros({ senha, acao: 'link-ativacao', reservaId, nome }, fetchFn);
+  if (!resultado.ok) return resultado;
+  const ativacao = resultado.dados.ativacao;
+  if (typeof ativacao !== 'string' || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(ativacao)) {
+    return { ok: false, erro: 'resposta_invalida' };
+  }
+  return { ok: true, link: `${linkDoPortao}&ativar=${ativacao}` };
+}
+
+export function mensagemDeErroDoAparelho(codigo) {
+  const mensagens = {
+    senha_invalida: 'Senha incorreta. Digite a senha de novo.',
+    muitas_tentativas: 'Muitas tentativas seguidas. Aguarde um minuto e tente de novo.',
+    pedido_malformado: 'Digite o nome de quem vai usar o link (pelo menos 2 letras).',
+    cadastro_indisponivel: 'O banco está indisponível no momento.',
+  };
+  return mensagens[codigo] ?? 'Não foi possível concluir agora.';
 }
 
 /** Pedido de exclusão: apaga a reserva e as pessoas dela no banco. */
@@ -243,6 +312,7 @@ function iniciarPaginaLinks() {
   let senha = null;
   let reservas = [];
   let cadastros = null; // null = cadastros indisponíveis
+  let aparelhos = [];
   const temporizadores = new WeakMap();
 
   function criarBotaoCopiar({ classe, rotulo, texto, falha }) {
@@ -305,6 +375,122 @@ function iniciarPaginaLinks() {
       }, TEMPO_CONFIRMACAO_MS));
     });
     return apagar;
+  }
+
+  // Dois toques para confirmar, como no "Apagar cadastro".
+  function criarBotaoLiberar(aparelho) {
+    const rotulo = 'Liberar novo aparelho';
+    const liberar = criarElemento('button', 'cadastro-admin-apagar', rotulo);
+    liberar.type = 'button';
+    liberar.addEventListener('click', async () => {
+      if (liberar.getAttribute('aria-disabled') === 'true') return;
+      clearTimeout(temporizadores.get(liberar));
+      if (liberar.dataset.confirmando !== 'true') {
+        liberar.dataset.confirmando = 'true';
+        liberar.textContent = 'Toque de novo: este celular deixa de abrir';
+        status.textContent = `Toque de novo para tirar o celular de ${aparelho.nome || 'quem ativou'}.`;
+        temporizadores.set(liberar, setTimeout(() => {
+          liberar.removeAttribute('data-confirmando');
+          liberar.textContent = rotulo;
+        }, TEMPO_CONFIRMACAO_MS));
+        return;
+      }
+      liberar.setAttribute('aria-disabled', 'true');
+      status.textContent = 'Removendo o celular…';
+      const resultado = await removerAparelho(senha, aparelho.id);
+      if (!resultado.ok) {
+        liberar.setAttribute('aria-disabled', 'false');
+        liberar.removeAttribute('data-confirmando');
+        liberar.textContent = rotulo;
+        status.textContent = mensagemDeErroDoAparelho(resultado.erro);
+        return;
+      }
+      aparelhos = aparelhos.filter((a) => a.id !== aparelho.id);
+      desenhar();
+      status.textContent = 'Celular removido. A pessoa já pode ativar outro pelo link do portão.';
+    });
+    return liberar;
+  }
+
+  // Convite para quem não tem cadastro (família, bloqueio manual): nome + link de uso único.
+  function criarConvite(reserva) {
+    const convite = criarElemento('form', 'aparelhos-admin-convite');
+    const idCampo = `convite-${reserva.reservaId}`;
+    const rotulo = criarElemento('label', 'aparelhos-admin-rotulo', 'Ativar celular de quem não tem cadastro');
+    rotulo.htmlFor = idCampo;
+    const campo = criarElemento('input', 'aparelhos-admin-campo');
+    campo.id = idCampo;
+    campo.type = 'text';
+    campo.maxLength = 80;
+    campo.autocomplete = 'off';
+    campo.placeholder = 'Nome (ex.: Tia Ana)';
+    const gerar = criarElemento('button', 'cadastro-admin-botao', 'Gerar link de ativação');
+    gerar.type = 'submit';
+    const resultadoDoConvite = criarElemento('div', 'aparelhos-admin-resultado');
+
+    convite.addEventListener('submit', async (evento) => {
+      evento.preventDefault();
+      if (gerar.getAttribute('aria-disabled') === 'true') return;
+      const nome = campo.value.trim();
+      if (nome.length < 2) {
+        status.textContent = mensagemDeErroDoAparelho('pedido_malformado');
+        campo.focus();
+        return;
+      }
+      gerar.setAttribute('aria-disabled', 'true');
+      status.textContent = 'Gerando o link…';
+      const resultado = await pedirLinkDeAtivacao(senha, {
+        reservaId: reserva.reservaId,
+        nome,
+        linkDoPortao: reserva.link,
+      });
+      gerar.setAttribute('aria-disabled', 'false');
+      if (!resultado.ok) {
+        status.textContent = mensagemDeErroDoAparelho(resultado.erro);
+        return;
+      }
+      campo.value = '';
+      resultadoDoConvite.replaceChildren(
+        criarElemento('p', 'cadastro-admin-detalhes', `Link de ${nome}: ativa um celular só e vale por 7 dias.`),
+        criarBotaoCopiar({
+          classe: 'cadastro-admin-botao',
+          rotulo: `Copiar link de ${nome}`,
+          texto: resultado.link,
+          falha: 'Não foi possível copiar o link.',
+        }),
+      );
+      status.textContent = 'Link de ativação pronto. Copie e envie só para essa pessoa.';
+    });
+    convite.append(rotulo, campo, gerar, resultadoDoConvite);
+    return convite;
+  }
+
+  // Bloco "Face ID do portão" de uma reserva: quem já ativou e o convite para quem não tem cadastro.
+  function criarBlocoDosAparelhos(reserva) {
+    const bloco = criarElemento('div', 'cadastro-admin aparelhos-admin');
+    const ativados = aparelhosDaReserva(aparelhos, reserva.reservaId);
+    const titulo = ativados.length === 0
+      ? 'Face ID do portão: nenhum celular ativado'
+      : `Face ID do portão: ${ativados.length} ${ativados.length === 1 ? 'celular ativado' : 'celulares ativados'}`;
+    const situacao = criarElemento('p', 'cadastro-admin-situacao', titulo);
+    situacao.dataset.situacao = ativados.length === 0 ? 'pendente' : 'feito';
+    bloco.append(situacao);
+
+    if (ativados.length > 0) {
+      const listaDeAparelhos = criarElemento('ul', 'cadastro-admin-pessoas');
+      listaDeAparelhos.append(...ativados.map((aparelho) => {
+        const item = criarElemento('li', 'cadastro-admin-pessoa');
+        item.append(
+          criarElemento('span', 'cadastro-admin-nome', aparelho.nome || 'Sem nome'),
+          ...detalhesDoAparelho(aparelho).map((linha) => criarElemento('span', 'cadastro-admin-dado', linha)),
+          criarBotaoLiberar(aparelho),
+        );
+        return item;
+      }));
+      bloco.append(listaDeAparelhos);
+    }
+    bloco.append(criarConvite(reserva));
+    return bloco;
   }
 
   function criarListaDePessoas(cadastro) {
@@ -371,6 +557,10 @@ function iniciarPaginaLinks() {
       falha: 'Não foi possível copiar o link.',
     });
     item.append(periodo, horarios, tipo, copiar, criarBlocoDoCadastro(reserva));
+    // Sem o banco não há como conferir a biometria: o bloco só aparece com ele no ar.
+    if (cadastros !== null && typeof reserva.reservaId === 'string') {
+      item.append(criarBlocoDosAparelhos(reserva));
+    }
     return item;
   }
 
@@ -423,6 +613,7 @@ function iniciarPaginaLinks() {
     senha = senhaDigitada;
     reservas = resultado.reservas;
     cadastros = resultadoCadastros.ok ? resultadoCadastros.cadastros : null;
+    aparelhos = resultadoCadastros.ok ? resultadoCadastros.aparelhos : [];
     const aviso = cadastros === null ? ` ${AVISO_CADASTROS_INDISPONIVEIS}.` : '';
 
     if (reservas.length === 0 && (cadastros ?? []).length === 0) {
