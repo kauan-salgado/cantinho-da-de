@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="description" content="Página privada com a base de hóspedes do Cantinho da Dê." />
+  <title>Base de hóspedes — Cantinho da Dê</title>
+  <link rel="stylesheet" href="/portal.css" />
+</head>
+<body class="area-page">
+  <header class="area-topo">
+    <div class="area-marca">
+      <a class="area-marca-nome" href="/links.html">Cantinho da Dê</a>
+      <a class="area-pilula" href="/links.html">Links do portão</a>
+    </div>
+    <p class="area-rotulo">Página privada · Anfitrião</p>
+    <h1 class="area-titulo">Base de hóspedes</h1>
+    <p class="area-lead">
+      Quem já passou pela casa, quantas vezes veio e quem aceitou receber novidades.
+      Cada pessoa aparece uma vez só, com o histórico de estadias.
+    </p>
+    <ul class="area-fatos" id="base-fatos" aria-label="Resumo da base" hidden></ul>
+  </header>
+
+  <main class="area-corpo">
+    <section id="base-acesso" aria-labelledby="base-titulo-acesso">
+      <p class="area-rotulo escuro">Acesso privado</p>
+      <h2 class="area-secao-titulo" id="base-titulo-acesso">Entre com a senha dos links</h2>
+      <form class="area-acesso" id="base-form" action="/hospedes.html" method="post">
+        <label class="area-campo-rotulo" for="base-senha">Senha</label>
+        <input class="area-campo" id="base-senha" name="senha" type="password" autocomplete="current-password" required />
+        <button class="area-botao" id="base-entrar" type="submit" aria-disabled="false">Abrir a base</button>
+        <p class="area-status" id="base-status" aria-live="polite" aria-atomic="true"></p>
+      </form>
+    </section>
+
+    <section id="base-painel" aria-labelledby="base-titulo-lista" hidden>
+      <p class="area-rotulo escuro">Hóspedes</p>
+      <h2 class="area-secao-titulo" id="base-titulo-lista">Quem já veio</h2>
+      <div class="area-ferramentas">
+        <div>
+          <label class="area-campo-rotulo" for="base-busca">Buscar</label>
+          <input class="area-campo" id="base-busca" type="search" autocomplete="off" placeholder="Nome, CPF, telefone ou ocasião" />
+        </div>
+        <div class="area-filtros" id="base-filtros" role="group" aria-label="Filtrar a lista"></div>
+      </div>
+      <div class="area-acoes area-barra">
+        <p class="area-status" id="base-contagem" aria-live="polite"></p>
+        <button class="area-botao contorno pequeno" id="base-csv" type="button" aria-disabled="true">Baixar planilha (CSV)</button>
+      </div>
+      <ul class="area-lista" id="base-lista"></ul>
+    </section>
+  </main>
+
+  <footer class="area-rodape">
+    Dados do pré-check-in. “Convidar a voltar” só aparece para quem aceitou receber ofertas e já fez o check-out.
+    Para apagar o cadastro de alguém, use “Apagar cadastro” em <a href="/links.html">Links do portão</a>.
+  </footer>
+
+  <script type="module" src="/hospedes.js"></script>
+</body>
+</html>

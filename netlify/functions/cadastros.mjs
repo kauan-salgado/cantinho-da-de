@@ -1,6 +1,8 @@
 // POST /api/cadastros  —  página privada do anfitrião (links.html), mesma senha dos links
 //   { senha, acao: "listar" }             → cadastros das reservas com saída de 2 dias atrás em diante
 //                                           e os celulares com Face ID ativado (aparelhos)
+//   { senha, acao: "base" }               → base de hóspedes: uma linha por CPF, com o histórico
+//                                           de estadias (até 200 reservas, ver lib/supabase.mjs)
 //   { senha, acao: "apagar", reservaId }  → apaga a reserva e as pessoas (pedido de exclusão, LGPD)
 //   { senha, acao: "remover-aparelho", aparelhoId }       → a pessoa pode ativar outro celular
 //   { senha, acao: "link-ativacao", reservaId, nome }     → código de uso único para ativar o
@@ -18,6 +20,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { emBrasilia, falha, lerObjetoJson, responder } from './lib/http.mjs';
 import { reservaIdValido } from './lib/cadastro.mjs';
 import { TAMANHO_MAXIMO_ROTULO, criarAtivacao } from './lib/webauthn.mjs';
+import { montarBase } from './lib/base.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
 
 export const config = { path: '/api/cadastros' };
@@ -29,7 +32,7 @@ export const DIAS_APOS_A_SAIDA = 2;
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 const TAMANHO_MINIMO_SENHA = 16;
-const ACOES = new Set(['listar', 'apagar', 'remover-aparelho', 'link-ativacao']);
+const ACOES = new Set(['listar', 'base', 'apagar', 'remover-aparelho', 'link-ativacao']);
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const limparNome = (texto) =>
@@ -119,6 +122,13 @@ export function criarHandler({
         await banco.removerPasskey(corpo.aparelhoId);
         log.info(`cadastros: aparelho removido em ${emBrasilia(instante)}`);
         return responder(200, { success: true });
+      }
+
+      // Base de hóspedes: todas as reservas com cadastro, agrupadas por CPF.
+      if (corpo.acao === 'base') {
+        const hospedes = montarBase(await banco.listar({ saidaDesde: new Date(0) }), instante);
+        log.info(`cadastros: base consultada em ${emBrasilia(instante)}; ${hospedes.length} pessoas`);
+        return responder(200, { success: true, hospedes });
       }
 
       const saidaDesde = new Date(instante.getTime() - DIAS_APOS_A_SAIDA * DIA_MS);
