@@ -70,8 +70,14 @@ create table if not exists public.passkeys (
   cpf            text check (cpf is null or cpf ~ '^\d{11}$'),
   ativacao       text unique check (ativacao is null or char_length(ativacao) between 16 and 64),
   rotulo         text not null default '' check (char_length(rotulo) <= 80), -- nome mostrado ao anfitrião
-  credencial_id  text not null unique check (credencial_id ~ '^[A-Za-z0-9_-]{16,1400}$'),
-  chave_publica  text not null check (chave_publica ~ '^[A-Za-z0-9_-]{60,1200}$'), -- SPKI em base64url
+  -- O tamanho vai em char_length: o Postgres recusa repetição acima de 255 numa regex
+  -- (erro 2201B), e só reclama na hora do INSERT, não no CREATE TABLE.
+  credencial_id  text not null unique
+    constraint passkeys_credencial_id_check
+    check (credencial_id ~ '^[A-Za-z0-9_-]+$' and char_length(credencial_id) between 16 and 1400),
+  chave_publica  text not null -- SPKI em base64url
+    constraint passkeys_chave_publica_check
+    check (chave_publica ~ '^[A-Za-z0-9_-]+$' and char_length(chave_publica) between 60 and 1200),
   algoritmo      integer not null check (algoritmo in (-7, -257)), -- ES256 ou RS256
   criado_em      timestamptz not null default now(),
   ultimo_uso     timestamptz,
@@ -80,6 +86,15 @@ create table if not exists public.passkeys (
 );
 
 create index if not exists passkeys_reserva_id_idx on public.passkeys (reserva_id);
+
+-- Bancos criados antes de 2026-12-07 têm as duas checagens na forma antiga (regex com
+-- {16,1400}), que recusava todo INSERT. Este bloco troca pelas de cima; pode rodar de novo.
+alter table public.passkeys drop constraint if exists passkeys_credencial_id_check;
+alter table public.passkeys add constraint passkeys_credencial_id_check
+  check (credencial_id ~ '^[A-Za-z0-9_-]+$' and char_length(credencial_id) between 16 and 1400);
+alter table public.passkeys drop constraint if exists passkeys_chave_publica_check;
+alter table public.passkeys add constraint passkeys_chave_publica_check
+  check (chave_publica ~ '^[A-Za-z0-9_-]+$' and char_length(chave_publica) between 60 and 1200);
 
 alter table public.passkeys enable row level security;
 revoke all on table public.passkeys from anon, authenticated;
