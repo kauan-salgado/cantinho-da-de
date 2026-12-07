@@ -38,6 +38,18 @@ export async function buscarLinks(senha, fetchFn = globalThis.fetch) {
   }
 }
 
+/** O mesmo link do portão, apontando para a área do hóspede (portal.html). '' se não reconhece. */
+export function linkDoPortal(linkDoPortao) {
+  try {
+    const url = new URL(linkDoPortao);
+    if (!url.hash.startsWith('#portao=')) return '';
+    url.pathname = '/portal.html';
+    return url.toString();
+  } catch {
+    return '';
+  }
+}
+
 export function formatarPeriodo(entrada, saida) {
   const diaDaSemana = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
   const formatarData = (valor) => {
@@ -556,7 +568,17 @@ function iniciarPaginaLinks() {
       texto: reserva.link,
       falha: 'Não foi possível copiar o link.',
     });
-    item.append(periodo, horarios, tipo, copiar, criarBlocoDoCadastro(reserva));
+    item.append(periodo, horarios, tipo, copiar);
+    const portal = linkDoPortal(reserva.link);
+    if (portal) {
+      item.append(criarBotaoCopiar({
+        classe: 'links-copy links-copy-portal',
+        rotulo: 'Copiar link do portal',
+        texto: portal,
+        falha: 'Não foi possível copiar o link do portal.',
+      }));
+    }
+    item.append(criarBlocoDoCadastro(reserva));
     // Sem o banco não há como conferir a biometria: o bloco só aparece com ele no ar.
     if (cadastros !== null && typeof reserva.reservaId === 'string') {
       item.append(criarBlocoDosAparelhos(reserva));
