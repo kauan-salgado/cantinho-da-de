@@ -1197,3 +1197,531 @@ footer {
 @media (prefers-reduced-motion: reduce) {
   .links-submit, .links-copy { transition: none; }
 }
+
+/* ── CADASTRO ── */
+/* Pré-check-in (cadastro.html) e o bloco de cadastro de cada reserva em links.html. */
+.cadastro-page { overflow-x: hidden; }
+
+.cadastro-coluna { max-width: 560px; }
+
+.cadastro-header {
+  position: relative;
+  padding: 2.75rem 0 1.75rem;
+  background:
+    linear-gradient(180deg, rgba(200, 146, 42, 0.09), transparent 70%),
+    var(--bg2);
+  border-bottom: 1px solid var(--border);
+}
+
+.cadastro-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: -1px;
+  width: min(42%, 220px);
+  height: 3px;
+  background: var(--accent);
+}
+
+.cadastro-eyebrow,
+.cadastro-rotulo,
+.cadastro-papel,
+.cadastro-contagem {
+  color: var(--muted);
+  font: 500 0.7rem/1.4 'IBM Plex Mono', monospace;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.cadastro-title {
+  margin: 0.2rem 0 0.9rem;
+  color: var(--accent2);
+  font: clamp(3.1rem, 15vw, 4.6rem)/0.92 'Bebas Neue', sans-serif;
+  letter-spacing: 0.04em;
+}
+
+.cadastro-estadia {
+  display: inline-block;
+  margin-bottom: 0.9rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  color: var(--accent2);
+  font: 500 0.72rem/1.5 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-estadia[hidden],
+.cadastro-aviso[hidden],
+.cadastro-resumo[hidden],
+.cadastro-form[hidden],
+.cadastro-erro[hidden],
+.cadastro-secundario[hidden] { display: none; }
+
+.cadastro-intro {
+  max-width: 34em;
+  color: var(--text);
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+.cadastro-main { padding: 1.75rem 0 3.5rem; }
+
+/* Aviso (carregando, link inválido) e resumo (cadastro enviado) */
+.cadastro-aviso,
+.cadastro-resumo {
+  padding: 1.25rem;
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+  animation: cadastro-entrar 0.35s ease-out both;
+}
+
+.cadastro-resumo { border-left-color: var(--green); }
+
+.cadastro-aviso-titulo,
+.cadastro-resumo-titulo,
+.cadastro-secao-titulo {
+  color: var(--text);
+  font: 1.9rem/1.05 'Bebas Neue', sans-serif;
+  letter-spacing: 0.05em;
+}
+
+.cadastro-resumo-titulo { color: var(--accent2); }
+.cadastro-resumo-titulo:focus { outline: none; }
+
+.cadastro-aviso-texto,
+.cadastro-resultado {
+  margin-top: 0.5rem;
+  color: var(--text);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-nomes {
+  counter-reset: cadastro-nome;
+  margin: 1.1rem 0 1.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.cadastro-nome {
+  counter-increment: cadastro-nome;
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 1.05rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-nome::before {
+  content: counter(cadastro-nome, decimal-leading-zero);
+  flex: none;
+  color: var(--accent);
+  font: 500 0.75rem 'IBM Plex Mono', monospace;
+}
+
+.cadastro-dica,
+.cadastro-secao-texto {
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.cadastro-dica { margin-top: 0.6rem; }
+
+/* Formulário */
+.cadastro-form { display: grid; gap: 1.75rem; }
+
+.cadastro-secao-texto { margin: 0.2rem 0 1rem; }
+
+.cadastro-pessoas { display: grid; gap: 0.85rem; }
+
+.cadastro-pessoa,
+.cadastro-bloco {
+  position: relative;
+  min-width: 0;
+  padding: 1.1rem 1rem 1.2rem;
+  background: var(--bg3);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius);
+}
+
+.cadastro-pessoa-nova { animation: cadastro-entrar 0.3s ease-out both; }
+.cadastro-pessoa + .cadastro-pessoa { border-left-color: var(--accent2); }
+.cadastro-bloco { background: var(--bg2); border-left-color: var(--border); }
+
+/* float tira a legenda de cima da borda e a põe dentro do cartão */
+.cadastro-legenda {
+  float: left;
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+  width: 100%;
+  min-height: 2.5rem;
+  margin-bottom: 0.9rem;
+  padding: 0 5.5rem 0.7rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.cadastro-numero {
+  color: var(--accent);
+  font: 2.5rem/0.85 'Bebas Neue', sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.cadastro-papel { color: var(--text); font-size: 0.74rem; }
+
+.cadastro-campos {
+  clear: both;
+  display: grid;
+  gap: 1rem;
+}
+
+.cadastro-campo { display: grid; gap: 0.4rem; min-width: 0; }
+
+.cadastro-rotulo { display: block; }
+
+.cadastro-opcional {
+  margin-left: 0.35rem;
+  color: var(--muted);
+  font: 400 0.62rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.cadastro-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  padding: 0.7rem 0.85rem;
+  border: 1px solid var(--border);
+  border-bottom: 2px solid var(--muted);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  color-scheme: dark;
+  font: 1.05rem 'Barlow', sans-serif;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cadastro-input::placeholder { color: var(--muted); opacity: 0.7; }
+.cadastro-input-placa { font-family: 'IBM Plex Mono', monospace; letter-spacing: 0.12em; text-transform: uppercase; }
+.cadastro-input-placa::placeholder { letter-spacing: 0.12em; }
+
+.cadastro-select {
+  appearance: none;
+  padding-right: 2.5rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--accent2) 50%),
+    linear-gradient(135deg, var(--accent2) 50%, transparent 50%);
+  background-position: calc(100% - 1.15rem) 52%, calc(100% - 0.8rem) 52%;
+  background-size: 0.35rem 0.35rem;
+  background-repeat: no-repeat;
+}
+
+.cadastro-input:hover { border-color: var(--muted); }
+
+/* preenchido */
+.cadastro-input:not(:placeholder-shown):not(select) {
+  background: var(--bg2);
+  border-bottom-color: var(--accent);
+}
+
+/* conferido ao sair do campo */
+.cadastro-input[data-valido="true"] { border-bottom-color: var(--green); }
+.cadastro-campo:has(.cadastro-input[data-valido="true"]) .cadastro-rotulo::after {
+  content: ' ✓';
+  color: var(--green);
+}
+
+.cadastro-input:focus-visible,
+.cadastro-check-caixa:focus-visible,
+.cadastro-button:focus-visible,
+.cadastro-secundario:focus-visible,
+.cadastro-remover:focus-visible,
+.cadastro-admin-botao:focus-visible,
+.cadastro-admin-apagar:focus-visible {
+  outline: 3px solid var(--accent2);
+  outline-offset: 3px;
+}
+
+.cadastro-input:focus-visible { border-color: var(--accent2); background: var(--bg); }
+
+/* erro */
+.cadastro-input[aria-invalid="true"] {
+  border-color: var(--rust);
+  border-bottom-color: var(--rust);
+  background: rgba(166, 58, 26, 0.1);
+}
+
+.cadastro-campo:has([aria-invalid="true"]) .cadastro-rotulo { color: var(--accent2); }
+
+.cadastro-erro {
+  padding: 0.45rem 0.6rem;
+  border-left: 3px solid var(--rust);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: rgba(166, 58, 26, 0.16);
+  color: var(--text);
+  font-size: 0.88rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-erro::before {
+  content: '! ';
+  color: var(--accent2);
+  font: 500 0.85rem 'IBM Plex Mono', monospace;
+}
+
+/* Aceites */
+.cadastro-check {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 0.85rem;
+  min-height: 48px;
+  padding: 0.85rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cadastro-check:hover { border-color: var(--muted); }
+.cadastro-check:has(.cadastro-check-caixa:checked) { border-color: var(--accent); background: var(--bg3); }
+.cadastro-check:has([aria-invalid="true"]) { border-color: var(--rust); }
+
+.cadastro-check-caixa {
+  width: 1.5rem;
+  height: 1.5rem;
+  margin-top: 0.1rem;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cadastro-check-texto { font-size: 0.95rem; line-height: 1.5; }
+
+/* Botões */
+.cadastro-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 0.8rem 1rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--bg);
+  font: 500 0.9rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  text-align: center;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.15s ease, opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.cadastro-button:hover { text-decoration: none; }
+.cadastro-button:not([aria-disabled="true"]):hover { transform: translateY(-2px); background: var(--accent2); }
+.cadastro-button:not([aria-disabled="true"]):active { transform: translateY(0); }
+.cadastro-button[aria-disabled="true"] { cursor: wait; opacity: 0.68; }
+
+.cadastro-secundario {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 50px;
+  margin-top: 0.85rem;
+  padding: 0.7rem 1rem;
+  border: 1px dashed var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--accent2);
+  font: 500 0.8rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.cadastro-secundario:not([aria-disabled="true"]):hover { background: rgba(200, 146, 42, 0.1); transform: translateY(-2px); }
+.cadastro-secundario:not([aria-disabled="true"]):active { transform: translateY(0); }
+.cadastro-secundario[aria-disabled="true"] { border-color: var(--border); color: var(--muted); cursor: not-allowed; }
+
+.cadastro-contagem { margin-top: 0.6rem; text-align: center; }
+.cadastro-adicionar + .cadastro-contagem + .cadastro-erro { margin-top: 0.6rem; }
+
+.cadastro-remover {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  z-index: 1;
+  min-width: 48px;
+  min-height: 48px;
+  padding: 0 0.7rem;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font: 500 0.68rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.cadastro-remover:hover { color: var(--accent2); }
+
+.cadastro-status {
+  min-height: 1.5em;
+  margin-top: -0.9rem;
+  color: var(--text);
+  font-size: 0.92rem;
+  line-height: 1.5;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-footer { padding: 1.75rem 1.25rem 2.25rem; }
+
+.cadastro-privacidade {
+  max-width: 34rem;
+  margin: 0 auto;
+  color: var(--muted);
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.cadastro-privacidade a { white-space: nowrap; }
+
+/* Bloco de cadastro em cada reserva de links.html */
+.cadastro-admin {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0.7rem;
+  min-width: 0;
+  margin-top: 0.4rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border);
+}
+
+.cadastro-admin-situacao {
+  justify-self: start;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  color: var(--muted);
+  font: 500 0.68rem 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.cadastro-admin-situacao[data-situacao="feito"] { border-color: var(--green); color: var(--text); }
+
+.cadastro-admin-detalhes {
+  color: var(--muted);
+  font-size: 0.88rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.cadastro-admin-pessoas { display: grid; border-top: 1px solid var(--border); }
+
+.cadastro-admin-pessoa {
+  display: grid;
+  gap: 0.1rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.cadastro-admin-nome { color: var(--text); font-weight: 600; line-height: 1.3; }
+
+.cadastro-admin-dado {
+  color: var(--muted);
+  font: 0.76rem/1.5 'IBM Plex Mono', monospace;
+}
+
+.cadastro-admin-acoes { display: grid; gap: 0.5rem; }
+
+.cadastro-admin-botao {
+  min-height: 48px;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--accent2);
+  font: 500 0.78rem 'IBM Plex Mono', monospace;
+  cursor: pointer;
+  transition: transform 0.15s ease, background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.cadastro-admin-botao:not([aria-disabled="true"]):hover { background: rgba(200, 146, 42, 0.1); transform: translateY(-2px); }
+.cadastro-admin-botao[aria-disabled="true"] { cursor: wait; opacity: 0.68; }
+
+.cadastro-admin-apagar {
+  justify-self: start;
+  min-height: 48px;
+  padding: 0 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font: 0.72rem 'IBM Plex Mono', monospace;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.cadastro-admin-apagar:hover { color: var(--text); }
+.cadastro-admin-apagar[data-confirmando="true"] {
+  border-color: var(--rust);
+  background: rgba(166, 58, 26, 0.16);
+  color: var(--text);
+  text-decoration: none;
+}
+.cadastro-admin-apagar[aria-disabled="true"] { cursor: wait; opacity: 0.68; }
+
+@keyframes cadastro-entrar {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (min-width: 480px) {
+  .cadastro-pessoa,
+  .cadastro-bloco { padding: 1.35rem 1.35rem 1.5rem; }
+  .cadastro-remover { top: 0.6rem; right: 0.7rem; }
+  .cadastro-admin-acoes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cadastro-admin-apagar { grid-column: 1 / -1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cadastro-aviso,
+  .cadastro-resumo,
+  .cadastro-pessoa-nova { animation: none; }
+  .cadastro-input,
+  .cadastro-check,
+  .cadastro-button,
+  .cadastro-secundario,
+  .cadastro-remover,
+  .cadastro-admin-botao,
+  .cadastro-admin-apagar { transition: none; }
+  .cadastro-button:not([aria-disabled="true"]):hover,
+  .cadastro-secundario:not([aria-disabled="true"]):hover,
+  .cadastro-admin-botao:not([aria-disabled="true"]):hover { transform: none; }
+}

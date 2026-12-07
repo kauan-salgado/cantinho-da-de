@@ -1,6 +1,8 @@
 // POST /api/links-do-portao  —  corpo {"senha": "<senha do anfitrião>"}
 // Página privada do anfitrião: lê o calendário iCal exportado pelo Airbnb e devolve,
 // para cada reserva/bloqueio futuro, o link do portão (mesmo token de lib/token.mjs).
+// Cada item traz também o link do pré-check-in (linkCadastro) e a chave da reserva no
+// banco de cadastros (reservaId), para a página cruzar com /api/cadastros.
 //
 // Formato Netlify Functions atual (ESM): export default async (req, context) => Response.
 // O `config` abaixo dá a rota e o limite por IP (5/min), que aqui é a defesa contra
@@ -19,6 +21,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { criarToken, instanteEmSaoPaulo } from './lib/token.mjs';
 import { lerEventos, pareceICal } from './lib/ical.mjs';
+import { reservaId, segredoCadastro } from './lib/cadastro.mjs';
 
 export const config = {
   path: '/api/links-do-portao',
@@ -160,18 +163,20 @@ function montarReservas(eventos, { hoje, origem, segredo }) {
     .sort((a, b) => a.inicio.localeCompare(b.inicio) || a.fim.localeCompare(b.fim))
     .slice(0, MAXIMO_RESERVAS)
     .map((ev) => {
-      const token = criarToken(
-        {
-          entrada: instanteEmSaoPaulo(ev.inicio, HORA_ENTRADA),
-          saida: instanteEmSaoPaulo(ev.fim, HORA_SAIDA),
-        },
-        segredo,
-      );
+      const periodo = {
+        entrada: instanteEmSaoPaulo(ev.inicio, HORA_ENTRADA),
+        saida: instanteEmSaoPaulo(ev.fim, HORA_SAIDA),
+      };
+      const token = criarToken(periodo, segredo);
+      // Mesmo período, outro segredo: o link do cadastro não abre o portão.
+      const tokenCadastro = criarToken(periodo, segredoCadastro(segredo));
       return {
         entrada: ev.inicio,
         saida: ev.fim,
         tipo: RESUMOS_DE_RESERVA.has(ev.resumo.trim().toLowerCase()) ? 'reserva' : 'bloqueio',
         link: `${origem}/#portao=${token}`,
+        linkCadastro: `${origem}/cadastro.html#reserva=${tokenCadastro}`,
+        reservaId: reservaId(periodo),
       };
     });
 }

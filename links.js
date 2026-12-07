@@ -71,6 +71,165 @@ export function mensagemDeErro(codigo) {
   return mensagens[codigo] ?? 'Não foi possível carregar os links.';
 }
 
+const ENDPOINT_CADASTROS = '/api/cadastros';
+const FUSO = 'America/Sao_Paulo';
+export const AVISO_CADASTROS_INDISPONIVEIS = 'Cadastros indisponíveis no momento';
+
+async function chamarCadastros(corpo, fetchFn) {
+  try {
+    const resposta = await fetchFn(ENDPOINT_CADASTROS, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(corpo),
+    });
+    if (resposta.status === 429) return { ok: false, erro: 'muitas_tentativas' };
+
+    let dados;
+    try {
+      dados = await resposta.json();
+    } catch {
+      return { ok: false, erro: 'resposta_invalida' };
+    }
+    if (dados?.success === true) return { ok: true, dados: dados.data ?? dados };
+    if (dados?.success === false && typeof dados.error === 'string') {
+      return { ok: false, erro: dados.error };
+    }
+    return { ok: false, erro: 'resposta_invalida' };
+  } catch {
+    return { ok: false, erro: 'falha_na_rede' };
+  }
+}
+
+const textoOuVazio = (valor) => (typeof valor === 'string' ? valor : '');
+
+function lerPessoa(pessoa) {
+  return {
+    nome: pessoa.nome,
+    cpf: textoOuVazio(pessoa.cpf),
+    responsavel: pessoa.responsavel === true,
+    whatsapp: textoOuVazio(pessoa.whatsapp),
+    email: textoOuVazio(pessoa.email),
+    aceitaOfertas: pessoa.aceitaOfertas === true,
+  };
+}
+
+/** Cadastros de pré-check-in (mesma senha da página). Nunca lança: devolve { ok, ... }. */
+export async function buscarCadastros(senha, fetchFn = globalThis.fetch) {
+  const resultado = await chamarCadastros({ senha, acao: 'listar' }, fetchFn);
+  if (!resultado.ok) return resultado;
+  const lista = resultado.dados.reservas;
+  const formatoValido = Array.isArray(lista) && lista.every((cadastro) => (
+    typeof cadastro?.reservaId === 'string'
+    && Array.isArray(cadastro.pessoas)
+    && cadastro.pessoas.every((pessoa) => typeof pessoa?.nome === 'string')
+  ));
+  if (!formatoValido) return { ok: false, erro: 'resposta_invalida' };
+  const cadastros = lista.map((cadastro) => ({
+    reservaId: cadastro.reservaId,
+    entrada: textoOuVazio(cadastro.entrada),
+    saida: textoOuVazio(cadastro.saida),
+    chegada: textoOuVazio(cadastro.chegada),
+    placa: textoOuVazio(cadastro.placa),
+    ocasiao: textoOuVazio(cadastro.ocasiao),
+    enviadoEm: textoOuVazio(cadastro.enviadoEm),
+    pessoas: cadastro.pessoas.map(lerPessoa),
+  }));
+  return { ok: true, cadastros };
+}
+
+/** Pedido de exclusão: apaga a reserva e as pessoas dela no banco. */
+export async function apagarCadastro(senha, reservaId, fetchFn = globalThis.fetch) {
+  const resultado = await chamarCadastros({ senha, acao: 'apagar', reservaId }, fetchFn);
+  return resultado.ok ? { ok: true } : resultado;
+}
+
+/**
+ * Casa cada reserva do calendário com o cadastro de mesmo `reservaId`.
+ * `orfaos` são cadastros cuja reserva não está mais na lista (ainda podem ser apagados).
+ */
+export function casarCadastros(reservas, cadastros) {
+  const porId = new Map(cadastros.map((cadastro) => [cadastro.reservaId, cadastro]));
+  const idsListados = new Set(reservas.map((reserva) => reserva.reservaId).filter(Boolean));
+  return {
+    reservas: reservas.map((reserva) => ({ ...reserva, cadastro: porId.get(reserva.reservaId) ?? null })),
+    orfaos: cadastros.filter((cadastro) => !idsListados.has(cadastro.reservaId)),
+  };
+}
+
+export function situacaoDoCadastro(cadastro) {
+  const total = cadastro?.pessoas?.length ?? 0;
+  if (total === 0) return 'Sem cadastro';
+  return total === 1 ? '1 pessoa cadastrada' : `${total} pessoas cadastradas`;
+}
+
+const responsavelPrimeiro = (pessoas) => [
+  ...pessoas.filter((pessoa) => pessoa.responsavel),
+  ...pessoas.filter((pessoa) => !pessoa.responsavel),
+];
+
+/** Um nome por linha, com o responsável em primeiro: pronto para colar para a portaria. */
+export function nomesParaPortaria(cadastro) {
+  return responsavelPrimeiro(cadastro?.pessoas ?? []).map((pessoa) => pessoa.nome).join('\n');
+}
+
+/** "12345678901" → "123.456.789-01"; qualquer outro formato volta como veio. */
+export function formatarCpf(cpf) {
+  const partes = /^(\d{3})(\d{3})(\d{3})(\d{2})$/.exec(textoOuVazio(cpf));
+  return partes ? `${partes[1]}.${partes[2]}.${partes[3]}-${partes[4]}` : textoOuVazio(cpf);
+}
+
+/** Linhas de detalhe de uma pessoa (CPF e, no responsável, o contato). */
+export function detalhesDaPessoa(pessoa) {
+  const cpf = pessoa.cpf ? [`CPF ${formatarCpf(pessoa.cpf)}`] : [];
+  if (!pessoa.responsavel) return cpf;
+  const contato = [
+    'Responsável',
+    pessoa.whatsapp && `WhatsApp ${pessoa.whatsapp}`,
+    pessoa.email,
+    pessoa.aceitaOfertas && 'aceita ofertas',
+  ].filter(Boolean).join(' · ');
+  return [...cpf, contato];
+}
+
+/** "Chegada 16:00 · Placa ABC1D23 · Aniversário" (só o que foi preenchido). */
+export function detalhesDaChegada(cadastro) {
+  return [
+    cadastro?.chegada && `Chegada ${cadastro.chegada}`,
+    cadastro?.placa && `${cadastro.placa.includes(',') ? 'Placas' : 'Placa'} ${cadastro.placa}`,
+    cadastro?.ocasiao,
+  ].filter(Boolean).join(' · ');
+}
+
+/** ISO → "AAAA-MM-DD" no horário de Brasília (para cadastros fora do calendário). */
+export function diaEmSaoPaulo(iso) {
+  const data = new Date(typeof iso === 'string' ? iso : NaN);
+  if (Number.isNaN(data.getTime())) throw new RangeError('Data inválida.');
+  const partes = new Intl.DateTimeFormat('en-US', {
+    timeZone: FUSO, year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(data);
+  const p = Object.fromEntries(partes.map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+export function mensagemDeErroAoApagar(codigo) {
+  const mensagens = {
+    senha_invalida: 'Senha incorreta. Digite a senha de novo para apagar.',
+    muitas_tentativas: 'Muitas tentativas. Aguarde um minuto.',
+    cadastro_indisponivel: `${AVISO_CADASTROS_INDISPONIVEIS}.`,
+  };
+  return mensagens[codigo] ?? 'Não foi possível apagar o cadastro.';
+}
+
+const TEMPO_COPIADO_MS = 2000;
+const TEMPO_CONFIRMACAO_MS = 6000;
+
+function criarElemento(tag, classe, texto) {
+  const elemento = document.createElement(tag);
+  if (classe) elemento.className = classe;
+  if (texto !== undefined) elemento.textContent = texto;
+  return elemento;
+}
+
 function iniciarPaginaLinks() {
   const formulario = document.querySelector('#links-form');
   const campoSenha = document.querySelector('#links-senha');
@@ -80,49 +239,161 @@ function iniciarPaginaLinks() {
   if (!formulario || !campoSenha || !botaoEnviar || !status || !lista) return;
 
   let carregando = false;
-  const temporizadoresCopia = new WeakMap();
+  // A senha fica só nesta variável (memória da aba), para listar e apagar cadastros.
+  let senha = null;
+  let reservas = [];
+  let cadastros = null; // null = cadastros indisponíveis
+  const temporizadores = new WeakMap();
 
-  function criarItem(reserva) {
-    const item = document.createElement('li');
-    item.className = 'links-item';
-
-    const periodo = document.createElement('h2');
-    periodo.className = 'links-periodo';
-    periodo.textContent = formatarPeriodo(reserva.entrada, reserva.saida);
-
-    const horarios = document.createElement('p');
-    horarios.className = 'links-horarios';
-    horarios.textContent = 'Check-in às 14h · Check-out às 11h';
-
-    const tipo = document.createElement('span');
-    tipo.className = 'links-tipo';
-    tipo.textContent = reserva.tipo === 'bloqueio' ? 'Bloqueio manual' : 'Reserva';
-
-    const copiar = document.createElement('button');
-    copiar.className = 'links-copy';
+  function criarBotaoCopiar({ classe, rotulo, texto, falha }) {
+    const copiar = criarElemento('button', classe, rotulo);
     copiar.type = 'button';
-    copiar.textContent = 'Copiar link';
     copiar.addEventListener('click', async () => {
       if (copiar.getAttribute('aria-disabled') === 'true') return;
       copiar.setAttribute('aria-disabled', 'true');
       try {
-        await navigator.clipboard.writeText(reserva.link);
+        await navigator.clipboard.writeText(texto);
         copiar.textContent = 'Copiado';
         status.textContent = 'Copiado';
-        clearTimeout(temporizadoresCopia.get(copiar));
-        temporizadoresCopia.set(copiar, setTimeout(() => {
-          copiar.textContent = 'Copiar link';
+        clearTimeout(temporizadores.get(copiar));
+        temporizadores.set(copiar, setTimeout(() => {
+          copiar.textContent = rotulo;
           copiar.setAttribute('aria-disabled', 'false');
           status.textContent = '';
-        }, 2000));
+        }, TEMPO_COPIADO_MS));
       } catch {
         copiar.setAttribute('aria-disabled', 'false');
-        status.textContent = 'Não foi possível copiar o link.';
+        status.textContent = falha;
       }
     });
+    return copiar;
+  }
 
-    item.append(periodo, horarios, tipo, copiar);
+  async function confirmarExclusao(botao, reservaId) {
+    botao.setAttribute('aria-disabled', 'true');
+    status.textContent = 'Apagando o cadastro…';
+    const resultado = await apagarCadastro(senha, reservaId);
+    if (!resultado.ok) {
+      botao.setAttribute('aria-disabled', 'false');
+      botao.removeAttribute('data-confirmando');
+      botao.textContent = 'Apagar cadastro';
+      status.textContent = mensagemDeErroAoApagar(resultado.erro);
+      return;
+    }
+    cadastros = (cadastros ?? []).filter((cadastro) => cadastro.reservaId !== reservaId);
+    desenhar();
+    status.textContent = 'Cadastro apagado.';
+  }
+
+  function criarBotaoApagar(reservaId) {
+    const apagar = criarElemento('button', 'cadastro-admin-apagar', 'Apagar cadastro');
+    apagar.type = 'button';
+    apagar.addEventListener('click', () => {
+      if (apagar.getAttribute('aria-disabled') === 'true') return;
+      clearTimeout(temporizadores.get(apagar));
+      if (apagar.dataset.confirmando === 'true') {
+        confirmarExclusao(apagar, reservaId);
+        return;
+      }
+      apagar.dataset.confirmando = 'true';
+      apagar.textContent = 'Toque de novo para apagar de vez';
+      status.textContent = 'Apagar o cadastro desta reserva? Não dá para desfazer.';
+      temporizadores.set(apagar, setTimeout(() => {
+        apagar.removeAttribute('data-confirmando');
+        apagar.textContent = 'Apagar cadastro';
+        status.textContent = '';
+      }, TEMPO_CONFIRMACAO_MS));
+    });
+    return apagar;
+  }
+
+  function criarListaDePessoas(cadastro) {
+    const pessoas = criarElemento('ul', 'cadastro-admin-pessoas');
+    pessoas.append(...responsavelPrimeiro(cadastro.pessoas).map((pessoa) => {
+      const item = criarElemento('li', 'cadastro-admin-pessoa');
+      item.append(
+        criarElemento('span', 'cadastro-admin-nome', pessoa.nome),
+        ...detalhesDaPessoa(pessoa).map((linha) => criarElemento('span', 'cadastro-admin-dado', linha)),
+      );
+      return item;
+    }));
+    return pessoas;
+  }
+
+  // Bloco de cadastro de uma reserva: situação, pessoas e ações.
+  function criarBlocoDoCadastro({ linkCadastro, cadastro }) {
+    const bloco = criarElemento('div', 'cadastro-admin');
+    const acoes = criarElemento('div', 'cadastro-admin-acoes');
+    if (typeof linkCadastro === 'string' && linkCadastro) {
+      acoes.append(criarBotaoCopiar({
+        classe: 'cadastro-admin-botao',
+        rotulo: 'Copiar link do cadastro',
+        texto: linkCadastro,
+        falha: 'Não foi possível copiar o link.',
+      }));
+    }
+
+    if (cadastros === null) {
+      bloco.append(criarElemento('p', 'cadastro-admin-situacao', AVISO_CADASTROS_INDISPONIVEIS));
+    } else {
+      const situacao = criarElemento('p', 'cadastro-admin-situacao', situacaoDoCadastro(cadastro));
+      situacao.dataset.situacao = cadastro ? 'feito' : 'pendente';
+      bloco.append(situacao);
+    }
+
+    if (cadastro) {
+      const chegada = detalhesDaChegada(cadastro);
+      if (chegada) bloco.append(criarElemento('p', 'cadastro-admin-detalhes', chegada));
+      bloco.append(criarListaDePessoas(cadastro));
+      acoes.append(
+        criarBotaoCopiar({
+          classe: 'cadastro-admin-botao',
+          rotulo: 'Copiar nomes para a portaria',
+          texto: nomesParaPortaria(cadastro),
+          falha: 'Não foi possível copiar os nomes.',
+        }),
+        criarBotaoApagar(cadastro.reservaId),
+      );
+    }
+    if (acoes.childElementCount > 0) bloco.append(acoes);
+    return bloco;
+  }
+
+  function criarItem(reserva) {
+    const item = criarElemento('li', 'links-item');
+    const periodo = criarElemento('h2', 'links-periodo', formatarPeriodo(reserva.entrada, reserva.saida));
+    const horarios = criarElemento('p', 'links-horarios', 'Check-in às 14h · Check-out às 11h');
+    const tipo = criarElemento('span', 'links-tipo', reserva.tipo === 'bloqueio' ? 'Bloqueio manual' : 'Reserva');
+    const copiar = criarBotaoCopiar({
+      classe: 'links-copy',
+      rotulo: 'Copiar link',
+      texto: reserva.link,
+      falha: 'Não foi possível copiar o link.',
+    });
+    item.append(periodo, horarios, tipo, copiar, criarBlocoDoCadastro(reserva));
     return item;
+  }
+
+  // Cadastro cuja reserva saiu do calendário: aparece para poder ser apagado.
+  function criarItemOrfao(cadastro) {
+    const item = criarElemento('li', 'links-item');
+    let titulo = 'Cadastro sem reserva';
+    try {
+      titulo = formatarPeriodo(diaEmSaoPaulo(cadastro.entrada), diaEmSaoPaulo(cadastro.saida));
+    } catch {
+      // datas ausentes ou inválidas: fica o título genérico
+    }
+    item.append(
+      criarElemento('h2', 'links-periodo', titulo),
+      criarElemento('span', 'links-tipo', 'Fora do calendário'),
+      criarBlocoDoCadastro({ cadastro }),
+    );
+    return item;
+  }
+
+  function desenhar() {
+    const casados = casarCadastros(reservas, cadastros ?? []);
+    lista.replaceChildren(...casados.reservas.map(criarItem), ...casados.orfaos.map(criarItemOrfao));
   }
 
   formulario.addEventListener('submit', async (evento) => {
@@ -134,23 +405,32 @@ function iniciarPaginaLinks() {
     botaoEnviar.textContent = 'Carregando…';
     status.textContent = 'Carregando links…';
 
-    const resultado = await buscarLinks(campoSenha.value);
+    const senhaDigitada = campoSenha.value;
+    const [resultado, resultadoCadastros] = await Promise.all([
+      buscarLinks(senhaDigitada),
+      buscarCadastros(senhaDigitada),
+    ]);
     campoSenha.value = '';
     carregando = false;
     botaoEnviar.setAttribute('aria-disabled', 'false');
     botaoEnviar.textContent = 'Ver links';
 
     if (!resultado.ok) {
+      senha = null;
       status.textContent = mensagemDeErro(resultado.erro);
       return;
     }
-    if (resultado.reservas.length === 0) {
-      status.textContent = 'Nenhuma reserva futura no calendário.';
+    senha = senhaDigitada;
+    reservas = resultado.reservas;
+    cadastros = resultadoCadastros.ok ? resultadoCadastros.cadastros : null;
+    const aviso = cadastros === null ? ` ${AVISO_CADASTROS_INDISPONIVEIS}.` : '';
+
+    if (reservas.length === 0 && (cadastros ?? []).length === 0) {
+      status.textContent = `Nenhuma reserva futura no calendário.${aviso}`;
       return;
     }
-
-    lista.replaceChildren(...resultado.reservas.map(criarItem));
-    status.textContent = 'Links carregados.';
+    desenhar();
+    status.textContent = `Links carregados.${aviso}`;
   });
 }
 

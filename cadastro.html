@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="description" content="Pré-check-in do Cantinho da Dê: cadastro de quem vai se hospedar." />
+  <title>Pré-check-in — Cantinho da Dê</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body class="cadastro-page">
+  <header class="cadastro-header">
+    <div class="container cadastro-coluna">
+      <p class="cadastro-eyebrow">Cantinho da Dê</p>
+      <h1 class="cadastro-title">Pré-check-in</h1>
+      <p class="cadastro-estadia" id="cadastro-estadia" hidden></p>
+      <p class="cadastro-intro">
+        Conte para a gente quem vai dormir na casa. Os nomes seguem para a portaria do
+        condomínio, e a entrada de vocês fica liberada sem espera.
+      </p>
+    </div>
+  </header>
+
+  <main class="cadastro-main">
+    <div class="container cadastro-coluna">
+      <section class="cadastro-aviso" id="cadastro-aviso" aria-live="polite" aria-atomic="true">
+        <h2 class="cadastro-aviso-titulo" id="cadastro-aviso-titulo">Um instante</h2>
+        <p class="cadastro-aviso-texto" id="cadastro-aviso-texto">Carregando o seu cadastro…</p>
+        <button class="cadastro-secundario" id="cadastro-tentar" type="button" hidden>Tentar de novo</button>
+        <noscript>
+          <p class="cadastro-aviso-texto">Esta página precisa de JavaScript ativado para funcionar.</p>
+        </noscript>
+      </section>
+
+      <section class="cadastro-resumo" id="cadastro-resumo" aria-labelledby="cadastro-resumo-titulo" hidden>
+        <h2 class="cadastro-resumo-titulo" id="cadastro-resumo-titulo" tabindex="-1">Tudo certo</h2>
+        <p class="cadastro-resultado" id="cadastro-resultado" aria-live="polite" aria-atomic="true"></p>
+        <ol class="cadastro-nomes" id="cadastro-nomes"></ol>
+        <a class="cadastro-button cadastro-link-guia" href="/">Abrir o guia do hóspede</a>
+        <button class="cadastro-secundario" id="cadastro-refazer" type="button">Refazer o cadastro</button>
+        <p class="cadastro-dica">Ao refazer, o novo cadastro substitui o anterior por inteiro.</p>
+      </section>
+
+      <form class="cadastro-form" id="cadastro-form" action="/cadastro.html" method="post" novalidate hidden>
+        <section class="cadastro-secao" aria-labelledby="cadastro-titulo-pessoas">
+          <h2 class="cadastro-secao-titulo" id="cadastro-titulo-pessoas">Quem vai dormir</h2>
+          <p class="cadastro-secao-texto">Até 6 pessoas, contando você.</p>
+          <div class="cadastro-pessoas" id="cadastro-pessoas"></div>
+          <button class="cadastro-secundario cadastro-adicionar" id="cadastro-adicionar" type="button" aria-disabled="false">
+            <span aria-hidden="true">+</span> Adicionar pessoa
+          </button>
+          <p class="cadastro-contagem" id="cadastro-contagem" aria-live="polite"></p>
+          <p class="cadastro-erro" id="cadastro-adicionar-erro" hidden></p>
+        </section>
+
+        <fieldset class="cadastro-bloco">
+          <legend class="cadastro-legenda">
+            <span class="cadastro-numero" aria-hidden="true">→</span>
+            <span class="cadastro-papel">Chegada e carros</span>
+          </legend>
+          <div class="cadastro-campos">
+            <div class="cadastro-campo">
+              <label class="cadastro-rotulo" for="cadastro-chegada">Horário previsto <span class="cadastro-opcional">opcional</span></label>
+              <select class="cadastro-input cadastro-select" id="cadastro-chegada" name="chegada">
+                <option value="">Ainda não sei</option>
+                <option value="14:00">14h</option>
+                <option value="15:00">15h</option>
+                <option value="16:00">16h</option>
+                <option value="17:00">17h</option>
+                <option value="18:00">18h</option>
+                <option value="19:00">19h</option>
+                <option value="20:00">20h</option>
+                <option value="21:00">21h</option>
+                <option value="22:00">22h</option>
+                <option value="23:00">23h</option>
+              </select>
+              <p class="cadastro-erro" id="cadastro-chegada-erro" hidden></p>
+            </div>
+            <div class="cadastro-campo">
+              <label class="cadastro-rotulo" for="cadastro-placa">Placas dos carros <span class="cadastro-opcional">opcional</span></label>
+              <input class="cadastro-input cadastro-input-placa" id="cadastro-placa" name="placa" type="text"
+                maxlength="60" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABC1D23"
+                aria-describedby="cadastro-placa-dica cadastro-placa-erro" />
+              <p class="cadastro-dica" id="cadastro-placa-dica">Mais de um carro? Separe as placas com vírgula: ABC1D23, XYZ9K88.</p>
+              <p class="cadastro-erro" id="cadastro-placa-erro" hidden></p>
+            </div>
+            <div class="cadastro-campo">
+              <label class="cadastro-rotulo" for="cadastro-ocasiao">Alguma ocasião especial? <span class="cadastro-opcional">opcional</span></label>
+              <input class="cadastro-input" id="cadastro-ocasiao" name="ocasiao" type="text"
+                maxlength="80" autocomplete="off" placeholder="Aniversário, lua de mel, descanso…" />
+              <p class="cadastro-erro" id="cadastro-ocasiao-erro" hidden></p>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="cadastro-bloco cadastro-aceites">
+          <legend class="cadastro-legenda">
+            <span class="cadastro-numero" aria-hidden="true">✓</span>
+            <span class="cadastro-papel">Para concluir</span>
+          </legend>
+          <div class="cadastro-campos">
+            <label class="cadastro-check" for="cadastro-termos">
+              <input class="cadastro-check-caixa" id="cadastro-termos" name="aceitaTermos" type="checkbox" aria-required="true" />
+              <span class="cadastro-check-texto">Confirmo que os dados são verdadeiros e autorizo o uso para o controle de acesso e o registro da hospedagem.</span>
+            </label>
+            <p class="cadastro-erro" id="cadastro-termos-erro" hidden></p>
+            <label class="cadastro-check" for="cadastro-ofertas">
+              <input class="cadastro-check-caixa" id="cadastro-ofertas" name="aceitaOfertas" type="checkbox" />
+              <span class="cadastro-check-texto">Quero receber novidades e ofertas do Cantinho da Dê pelo WhatsApp. <span class="cadastro-opcional">opcional</span></span>
+            </label>
+          </div>
+        </fieldset>
+
+        <button class="cadastro-button" id="cadastro-enviar" type="submit" aria-disabled="false">Enviar cadastro</button>
+        <p class="cadastro-status" id="cadastro-status" aria-live="polite" aria-atomic="true"></p>
+      </form>
+    </div>
+  </main>
+
+  <footer class="cadastro-footer">
+    <p class="cadastro-privacidade">
+      Seus dados são usados só para o controle de acesso ao condomínio e o registro da hospedagem.
+      Para pedir a exclusão, é só falar com a anfitriã:
+      <a href="tel:+5561999701146">(61) 9 9970-1146</a>.
+    </p>
+  </footer>
+
+  <script type="module" src="/cadastro.js"></script>
+</body>
+</html>
