@@ -55,7 +55,7 @@ function criarBanco({ fora = false } = {}) {
     if (tabela === 'hospedes') {
       return json(
         hospedes.filter(
-          (h) => h.reserva_id === filtro(q, 'reserva_id') && (!q.has('ordem') || String(h.ordem) === filtro(q, 'ordem')),
+          (h) => h.reserva_id === filtro(q, 'reserva_id') && (!q.has('cpf') || h.cpf === filtro(q, 'cpf')),
         ),
       );
     }
@@ -77,7 +77,8 @@ function criarBanco({ fora = false } = {}) {
         passkeys.filter(
           (k) =>
             k.reserva_id === filtro(q, 'reserva_id') &&
-            (!q.has('credencial_id') || k.credencial_id === filtro(q, 'credencial_id')),
+            (!q.has('credencial_id') || k.credencial_id === filtro(q, 'credencial_id')) &&
+            (!q.has('cpf') || k.cpf === filtro(q, 'cpf')),
         ),
       );
     }
@@ -134,9 +135,9 @@ const semSegredos = (linhas) => {
 };
 
 // Ativa um celular como hóspede e devolve o resultado do registro.
-async function ativar(m, celular, { ordem = 1, cpf = CPF_A, ...extras } = {}) {
+async function ativar(m, celular, { cpf = CPF_A, ...extras } = {}) {
   const { corpo } = await m.pedir({ acao: 'opcoes' });
-  return m.pedir({ acao: 'registrar', desafio: corpo.desafio, credencial: celular.registrar(corpo.desafio), ordem, cpf, ...extras });
+  return m.pedir({ acao: 'registrar', desafio: corpo.desafio, credencial: celular.registrar(corpo.desafio), cpf, ...extras });
 }
 
 describe('passkey: recusas antes do banco', () => {
@@ -188,27 +189,27 @@ describe('passkey: recusas antes do banco', () => {
 });
 
 describe('passkey: opcoes', () => {
-  test('devolve desafio, domínio e os nomes, sem CPF', async () => {
+  test('devolve desafio, domínio e só a contagem: nenhum nome, nenhum CPF', async () => {
     const r = await montar().pedir({ acao: 'opcoes' });
     assert.equal(r.status, 200);
     assert.equal(r.corpo.rpId, 'cantinho-da-de.netlify.app');
     assert.equal(typeof r.corpo.desafio, 'string');
     assert.deepEqual(r.corpo.credenciais, []);
-    assert.deepEqual(r.corpo.pessoas, [
-      { ordem: 1, nome: 'Maria de Teste', ativado: false },
-      { ordem: 2, nome: 'João de Teste', ativado: false },
-    ]);
+    assert.deepEqual([r.corpo.cadastrados, r.corpo.ativados], [2, 0]);
+    assert.equal(r.corpo.pessoas, undefined);
     assert.equal(r.corpo.convite, null);
-    assert.ok(!JSON.stringify(r.corpo).includes(CPF_A));
+    for (const proibido of [CPF_A, CPF_B, 'Maria', 'João']) {
+      assert.ok(!JSON.stringify(r.corpo).includes(proibido), proibido);
+    }
   });
 
-  test('depois de ativar, mostra quem já ativou e a credencial', async () => {
+  test('depois de ativar, conta quem já ativou e mostra a credencial', async () => {
     const m = montar();
     const celular = criarAutenticador({ origem: ORIGEM });
     await ativar(m, celular);
     const r = await m.pedir({ acao: 'opcoes' });
     assert.deepEqual(r.corpo.credenciais, [celular.id]);
-    assert.deepEqual(r.corpo.pessoas.map((p) => p.ativado), [true, false]);
+    assert.deepEqual([r.corpo.cadastrados, r.corpo.ativados], [2, 1]);
   });
 
   test('diz se o convite do anfitrião vale', async () => {
@@ -240,14 +241,12 @@ describe('passkey: registrar como hóspede (nome + CPF)', () => {
     semSegredos(m.linhas);
   });
 
-  test('CPF errado, de outra pessoa da lista ou posição que não existe: 403 igual', async () => {
+  test('CPF que não é de ninguém da reserva, incompleto ou ausente: 403 igual', async () => {
     const casos = [
-      { cpf: '39053344705' }, // CPF válido, mas de ninguém
-      { cpf: CPF_B }, // CPF do João no nome da Maria
+      { cpf: '39053344705' }, // CPF válido, mas de ninguém desta reserva
       { cpf: '123' },
+      { cpf: '11111111111' }, // dígito verificador errado
       { cpf: null },
-      { ordem: 9 },
-      { ordem: '1' },
     ];
     for (const caso of casos) {
       const m = montar();
@@ -280,7 +279,7 @@ describe('passkey: registrar como hóspede (nome + CPF)', () => {
     for (const cpf of [CPF_A, '39053344705']) {
       const m = montar();
       const { corpo } = await m.pedir({ acao: 'opcoes' });
-      const r = await m.pedir({ acao: 'registrar', desafio: corpo.desafio, credencial: { id: 'lixo' }, ordem: 1, cpf });
+      const r = await m.pedir({ acao: 'registrar', desafio: corpo.desafio, credencial: { id: 'lixo' }, cpf });
       assert.deepEqual([r.status, r.corpo.error], [400, 'biometria_invalida']);
       assert.equal(m.banco.tentativas.length, 0);
     }
@@ -297,7 +296,7 @@ describe('passkey: registrar como hóspede (nome + CPF)', () => {
   test('cada pessoa da lista ativa o seu', async () => {
     const m = montar();
     assert.equal((await ativar(m, criarAutenticador({ origem: ORIGEM }))).status, 200);
-    assert.equal((await ativar(m, criarAutenticador({ origem: ORIGEM }), { ordem: 2, cpf: CPF_B })).status, 200);
+    assert.equal((await ativar(m, criarAutenticador({ origem: ORIGEM }), { cpf: CPF_B })).status, 200);
     assert.deepEqual(m.banco.passkeys.map((k) => k.rotulo), ['Maria de Teste', 'João de Teste']);
   });
 
@@ -305,7 +304,7 @@ describe('passkey: registrar como hóspede (nome + CPF)', () => {
     const m = montar();
     const celular = criarAutenticador({ origem: ORIGEM });
     const { corpo } = await m.pedir({ acao: 'opcoes' });
-    const pedido = { acao: 'registrar', desafio: corpo.desafio, credencial: celular.registrar(corpo.desafio), ordem: 1, cpf: CPF_A };
+    const pedido = { acao: 'registrar', desafio: corpo.desafio, credencial: celular.registrar(corpo.desafio), cpf: CPF_A };
 
     const inventado = await m.pedir({ ...pedido, desafio: 'abc.def' });
     assert.deepEqual([inventado.status, inventado.corpo.error], [400, 'desafio_invalido']);
@@ -325,12 +324,53 @@ describe('passkey: registrar como hóspede (nome + CPF)', () => {
         acao: 'registrar',
         desafio: corpo.desafio,
         credencial: celular.registrar(corpo.desafio, mudar),
-        ordem: 1,
         cpf: CPF_A,
       });
       assert.deepEqual([r.status, r.corpo.error], [400, 'biometria_invalida']);
       assert.equal(m.banco.passkeys.length, 0);
     }
+  });
+});
+
+describe('passkey: identificar pelo CPF', () => {
+  test('CPF de alguém da reserva devolve o nome dessa pessoa, com ou sem pontuação', async () => {
+    const m = montar();
+    for (const cpf of [CPF_B, `${CPF_B.slice(0, 3)}.${CPF_B.slice(3, 6)}.${CPF_B.slice(6, 9)}-${CPF_B.slice(9)}`]) {
+      const r = await m.pedir({ acao: 'identificar', cpf });
+      assert.deepEqual([r.status, r.corpo], [200, { success: true, nome: 'João de Teste', ativado: false }]);
+    }
+    assert.equal(m.banco.tentativas.length, 0);
+  });
+
+  test('avisa quando a pessoa já tem celular ativado', async () => {
+    const m = montar();
+    await ativar(m, criarAutenticador({ origem: ORIGEM }));
+    const r = await m.pedir({ acao: 'identificar', cpf: CPF_A });
+    assert.deepEqual([r.corpo.nome, r.corpo.ativado], ['Maria de Teste', true]);
+  });
+
+  test('CPF de quem não está na reserva: 403, sem nome, e conta na trava', async () => {
+    const m = montar();
+    const r = await m.pedir({ acao: 'identificar', cpf: '39053344705' });
+    assert.deepEqual([r.status, r.corpo], [403, { success: false, error: 'cpf_nao_confere' }]);
+    assert.equal(m.banco.tentativas.length, 1);
+    semSegredos(m.linhas);
+  });
+
+  test('CPF com erro de digitação é recusado sem gastar tentativa', async () => {
+    const m = montar();
+    for (const cpf of ['123', '11111111111', null, 52998224725]) {
+      const r = await m.pedir({ acao: 'identificar', cpf });
+      assert.deepEqual([r.status, r.corpo.error], [403, 'cpf_nao_confere'], String(cpf));
+    }
+    assert.equal(m.banco.tentativas.length, 0);
+  });
+
+  test('5 CPFs de fora travam também a identificação, até para o CPF certo', async () => {
+    const m = montar();
+    for (let i = 0; i < MAXIMO_TENTATIVAS; i += 1) await m.pedir({ acao: 'identificar', cpf: '39053344705' });
+    const r = await m.pedir({ acao: 'identificar', cpf: CPF_A });
+    assert.deepEqual([r.status, r.corpo.error], [429, 'ativacao_bloqueada']);
   });
 });
 

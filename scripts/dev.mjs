@@ -417,7 +417,7 @@ function iniciar() {
         '',
         'Portão (de mentira) dessa mesma reserva, com Face ID / Touch ID:',
         `  ${origem}/#portao=${tokenPortao}`,
-        '  (faça o pré-check-in acima primeiro: a ativação pede o nome e o CPF cadastrados)',
+        '  (faça o pré-check-in acima primeiro: a ativação pede o CPF cadastrado)',
         '',
         'Página do anfitrião:',
         `  ${origem}/links.html`,

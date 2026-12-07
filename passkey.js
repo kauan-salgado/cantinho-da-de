@@ -65,7 +65,7 @@ export function mensagemErroBiometria(codigo) {
     sem_suporte:
       'Este navegador não oferece Face ID ou digital. Abra o link no Safari (iPhone) ou no Chrome (Android), com o bloqueio de tela ativado.',
     biometria_cancelada: 'A confirmação por Face ID ou digital não foi concluída. Toque de novo para tentar.',
-    cpf_nao_confere: 'O CPF não confere com o cadastrado para esse nome. Confira e tente de novo.',
+    cpf_nao_confere: 'Este CPF não está na lista de hóspedes desta reserva. Confira os números e tente de novo.',
     ja_ativado: 'Já existe um celular ativado para essa pessoa. Para trocar de aparelho, peça à anfitriã para liberar.',
     ativacao_invalida: 'Este convite não vale mais. Peça um novo link à anfitriã.',
     ativacao_bloqueada:
@@ -99,7 +99,15 @@ async function chamar(corpo, fetchFn) {
   }
 }
 
-/** Desafio + credenciais + nomes da reserva. `em` marca quando foi pedido. */
+/** Nome de quem tem este CPF na reserva: { ok, nome, ativado } ou { ok: false, erro }. */
+export async function identificarHospede(token, cpf, fetchFn = globalThis.fetch) {
+  const resultado = await chamar({ token, acao: 'identificar', cpf }, fetchFn);
+  if (!resultado.ok) return resultado;
+  if (typeof resultado.dados.nome !== 'string') return { ok: false, erro: 'resposta_invalida' };
+  return { ok: true, nome: resultado.dados.nome, ativado: resultado.dados.ativado === true };
+}
+
+/** Desafio + credenciais + contagem da reserva (sem nomes). `em` marca quando foi pedido. */
 export async function pedirOpcoes(token, ativacao = null, fetchFn = globalThis.fetch, agora = Date.now) {
   const resultado = await chamar({ token, acao: 'opcoes', ...(ativacao ? { ativacao } : {}) }, fetchFn);
   if (!resultado.ok) return resultado;
@@ -114,7 +122,8 @@ export async function pedirOpcoes(token, ativacao = null, fetchFn = globalThis.f
       rpId: d.rpId,
       rpNome: typeof d.rpNome === 'string' ? d.rpNome : 'Cantinho da Dê',
       credenciais: Array.isArray(d.credenciais) ? d.credenciais.filter((c) => typeof c === 'string') : [],
-      pessoas: Array.isArray(d.pessoas) ? d.pessoas : [],
+      cadastrados: Number.isInteger(d.cadastrados) ? d.cadastrados : 0,
+      ativados: Number.isInteger(d.ativados) ? d.ativados : 0,
       convite: d.convite ?? null,
       em: agora(),
     },
@@ -164,7 +173,7 @@ export function montarLeitura(opcoes) {
 }
 
 /**
- * Ativa ESTE celular. `quem` é { ordem, cpf } (hóspede) ou { ativacao } (convite).
+ * Ativa ESTE celular. `quem` é { cpf } (hóspede) ou { ativacao } (convite).
  * Devolve { ok: true } ou { ok: false, erro }.
  */
 export async function ativarCelular({

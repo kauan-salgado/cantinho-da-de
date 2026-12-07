@@ -1,12 +1,14 @@
 // POST /api/passkey  —  Face ID / biometria do portão (passkey, WebAuthn).
-// Corpo: { "token": "<token do portão>", "acao": "opcoes" | "registrar", ... }
+// Corpo: { "token": "<token do portão>", "acao": "opcoes" | "identificar" | "registrar", ... }
 //
-//   opcoes     → devolve o desafio a assinar, as credenciais já ativadas nesta reserva e a
-//                lista de nomes (sem CPF) para a pessoa se identificar. Com "ativacao"
-//                (link gerado pelo anfitrião), diz também se o convite ainda vale.
-//   registrar  → ativa ESTE celular. Duas formas de provar quem é:
-//                  a) hóspede: { ordem, cpf } iguais aos do pré-check-in; um celular por pessoa;
-//                  b) convidado do anfitrião: { ativacao } de uso único (família).
+//   opcoes      → devolve o desafio a assinar, as credenciais já ativadas nesta reserva e
+//                 QUANTAS pessoas estão na lista e já ativaram (nenhum nome). Com "ativacao"
+//                 (link gerado pelo anfitrião), diz também se o convite ainda vale.
+//   identificar → { cpf }: se o CPF é de alguém DESTA reserva, devolve o nome dessa pessoa
+//                 (e se ela já tem celular). Só quem sabe o CPF vê o nome.
+//   registrar   → ativa ESTE celular. Duas formas de provar quem é:
+//                   a) hóspede: { cpf } de alguém da lista do pré-check-in; um celular por pessoa;
+//                   b) convidado do anfitrião: { ativacao } de uso único (família).
 //
 // Abrir o portão continua em /api/abrir-portao, que agora exige a assinatura do celular.
 // Aqui o token vale desde antes do check-in (para a pessoa chegar com o celular pronto)
@@ -15,7 +17,7 @@
 // Adivinhar CPF: quem segura é a trava POR RESERVA no banco (5 CPFs errados por hora travam
 // a ativação por CPF daquela reserva; o convite do anfitrião continua valendo). O limite por
 // IP abaixo é só um reforço: o plano gratuito do Netlify pode não aplicar esta regra.
-// O celular é conferido ANTES do CPF, para a resposta não revelar se o CPF estava certo.
+// "identificar" e "registrar" contam na mesma trava.
 // Ordem: método → configuração → corpo → token → ação → banco.
 
 import { validarToken } from './lib/token.mjs';
@@ -30,7 +32,7 @@ export const config = {
 };
 
 export const TAMANHO_MAXIMO_CORPO = 4096;
-const ACOES = new Set(['opcoes', 'registrar']);
+const ACOES = new Set(['opcoes', 'identificar', 'registrar']);
 const NOME_DO_SITE = 'Cantinho da Dê';
 /** CPFs errados tolerados por reserva dentro da janela, antes de travar a ativação por CPF. */
 export const MAXIMO_TENTATIVAS = 5;
@@ -94,9 +96,35 @@ export function criarHandler({
           rpId: new URL(origem).hostname,
           rpNome: NOME_DO_SITE,
           credenciais: situacao.credenciais,
-          pessoas: situacao.pessoas,
+          cadastrados: situacao.cadastrados,
+          ativados: situacao.ativados,
           convite: typeof corpo.ativacao === 'string' ? { valido: convite !== null, nome: convite?.rotulo ?? '' } : null,
         });
+      }
+
+      // Confere o CPF contra a lista da reserva, contando os erros na trava.
+      // Devolve { pessoa } ou { resposta } (a recusa pronta).
+      const conferirCpf = async () => {
+        const desde = new Date(instante.getTime() - JANELA_TENTATIVAS_MS);
+        if ((await banco.contarTentativas(id, desde, MAXIMO_TENTATIVAS)) >= MAXIMO_TENTATIVAS) {
+          log.warn(`passkey: ativação por CPF travada na reserva ${id} em ${emBrasilia(instante)}`);
+          return { resposta: falha(429, 'ativacao_bloqueada') };
+        }
+        const cpf = soDigitos(corpo.cpf);
+        // CPF com dígito verificador errado nunca está no banco: é erro de digitação, não conta.
+        if (!cpfValido(cpf)) return { resposta: falha(403, 'cpf_nao_confere') };
+        const pessoa = await banco.buscarHospedePorCpf(id, cpf);
+        if (!pessoa) {
+          await banco.anotarTentativa(id);
+          log.warn(`passkey: CPF fora da lista na reserva ${id} em ${emBrasilia(instante)}`);
+          return { resposta: falha(403, 'cpf_nao_confere') };
+        }
+        return { pessoa };
+      };
+
+      if (corpo.acao === 'identificar') {
+        const { pessoa, resposta } = await conferirCpf();
+        return resposta ?? responder(200, { success: true, nome: pessoa.nome, ativado: pessoa.ativado });
       }
 
       // ── registrar ──
@@ -123,21 +151,9 @@ export function criarHandler({
         }
         dono = { ativacao: convite.codigo, rotulo: convite.rotulo };
       } else {
-        const desde = new Date(instante.getTime() - JANELA_TENTATIVAS_MS);
-        if ((await banco.contarTentativas(id, desde, MAXIMO_TENTATIVAS)) >= MAXIMO_TENTATIVAS) {
-          log.warn(`passkey: ativação por CPF travada na reserva ${id} em ${emBrasilia(instante)}`);
-          return falha(429, 'ativacao_bloqueada');
-        }
-        const cpf = soDigitos(corpo.cpf);
-        const ordemValida = Number.isInteger(corpo.ordem) && corpo.ordem >= 1 && corpo.ordem <= 99;
-        const pessoa = ordemValida && cpfValido(cpf) ? await banco.buscarHospede(id, corpo.ordem) : null;
-        // Mesma resposta para "não existe" e "CPF errado": não revela quem está na lista.
-        if (!pessoa || pessoa.cpf !== cpf) {
-          await banco.anotarTentativa(id);
-          log.warn(`passkey: CPF não confere na reserva ${id} em ${emBrasilia(instante)}`);
-          return falha(403, 'cpf_nao_confere');
-        }
-        dono = { cpf, rotulo: pessoa.nome };
+        const { pessoa, resposta } = await conferirCpf();
+        if (resposta) return resposta;
+        dono = { cpf: pessoa.cpf, rotulo: pessoa.nome };
       }
 
       try {

@@ -182,44 +182,41 @@ export function criarClienteSupabase({ url, chave, fetch: fetchFn = globalThis.f
     // ── Face ID do portão (tabela passkeys) ──────────────────────────────────────────
 
     /**
-     * O que a tela do portão precisa: quem está na lista (sem CPF), quem já ativou o
-     * celular e os identificadores das credenciais da reserva.
+     * O que a tela do portão precisa, SEM nomes: quantas pessoas estão na lista, quantas
+     * já ativaram o celular e os identificadores das credenciais da reserva.
      */
     async situacaoDoFaceId(id) {
       exigirId(id);
-      const pessoasQ = new URLSearchParams({
-        select: 'ordem,nome,cpf',
-        reserva_id: `eq.${id}`,
-        order: 'ordem.asc',
-      });
+      const pessoasQ = new URLSearchParams({ select: 'cpf', reserva_id: `eq.${id}` });
       const chavesQ = new URLSearchParams({ select: 'credencial_id,cpf', reserva_id: `eq.${id}` });
       const [pessoas, chaves] = await Promise.all([
         chamar('GET', `hospedes?${pessoasQ}`).then(lerLista),
         chamar('GET', `passkeys?${chavesQ}`).then(lerLista),
       ]);
-      const ativados = new Set(chaves.map((k) => k?.cpf).filter(Boolean));
+      const comCelular = new Set(chaves.map((k) => k?.cpf).filter(Boolean));
+      const cpfs = pessoas.map((p) => p?.cpf).filter((cpf) => typeof cpf === 'string');
       return {
-        pessoas: pessoas
-          .filter((p) => Number.isInteger(p?.ordem) && typeof p?.nome === 'string')
-          .map((p) => ({ ordem: p.ordem, nome: p.nome, ativado: ativados.has(p.cpf) })),
+        cadastrados: cpfs.length,
+        ativados: cpfs.filter((cpf) => comCelular.has(cpf)).length,
         credenciais: chaves.map((k) => k?.credencial_id).filter((c) => RE_CREDENCIAL.test(c ?? '')),
       };
     },
 
-    /** Nome e CPF de uma pessoa da lista, para conferir o CPF digitado. null se não existe. */
-    async buscarHospede(id, ordem) {
+    /**
+     * A pessoa da lista DESTA reserva com este CPF, e se ela já tem celular ativado.
+     * null se o CPF não está na reserva.
+     */
+    async buscarHospedePorCpf(id, cpf) {
       exigirId(id);
-      if (!Number.isInteger(ordem) || ordem < 1 || ordem > 99) {
-        throw new SupabaseErro('pedido', 'posição inválida');
-      }
-      const consulta = new URLSearchParams({
-        select: 'nome,cpf',
-        reserva_id: `eq.${id}`,
-        ordem: `eq.${ordem}`,
-        limit: '1',
-      });
-      const [pessoa] = await lerLista(await chamar('GET', `hospedes?${consulta}`));
-      return typeof pessoa?.cpf === 'string' ? { nome: pessoa.nome ?? '', cpf: pessoa.cpf } : null;
+      if (typeof cpf !== 'string' || !/^\d{11}$/.test(cpf)) throw new SupabaseErro('pedido', 'CPF inválido');
+      const pessoaQ = new URLSearchParams({ select: 'nome,cpf', reserva_id: `eq.${id}`, cpf: `eq.${cpf}`, limit: '1' });
+      const chaveQ = new URLSearchParams({ select: 'id', reserva_id: `eq.${id}`, cpf: `eq.${cpf}`, limit: '1' });
+      const [[pessoa], chaves] = await Promise.all([
+        chamar('GET', `hospedes?${pessoaQ}`).then(lerLista),
+        chamar('GET', `passkeys?${chaveQ}`).then(lerLista),
+      ]);
+      if (pessoa?.cpf !== cpf) return null;
+      return { nome: typeof pessoa.nome === 'string' ? pessoa.nome : '', cpf, ativado: chaves.length > 0 };
     },
 
     /**

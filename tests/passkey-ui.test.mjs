@@ -8,6 +8,7 @@ import {
   assinarAbertura,
   ativarCelular,
   celularJaAtivado,
+  identificarHospede,
   deBase64Url,
   lembrarAtivacao,
   lerAtivacaoDoHash,
@@ -42,7 +43,8 @@ const OPCOES = Object.freeze({
   rpId: 'cantinho-da-de.netlify.app',
   rpNome: 'Cantinho da Dê',
   credenciais: ['AAAAAAAAAAAAAAAAAAAAAAAAAAA'],
-  pessoas: [{ ordem: 1, nome: 'Maria de Teste', ativado: false }],
+  cadastrados: 1,
+  ativados: 0,
   convite: null,
   em: 1000,
 });
@@ -137,9 +139,9 @@ describe('passkey.js: peças', () => {
     const boa = await pedirOpcoes('aaa.bbb', 'ccc.ddd', async (url, init) => {
       assert.equal(url, '/api/passkey');
       assert.deepEqual(JSON.parse(init.body), { token: 'aaa.bbb', acao: 'opcoes', ativacao: 'ccc.ddd' });
-      return json({ success: true, desafio: 'x.y', rpId: 'site', credenciais: ['a', 3], pessoas: [] });
+      return json({ success: true, desafio: 'x.y', rpId: 'site', credenciais: ['a', 3], cadastrados: 2, ativados: 1, pessoas: [{ nome: 'x' }] });
     }, () => 42);
-    assert.deepEqual(boa.opcoes, { desafio: 'x.y', rpId: 'site', rpNome: 'Cantinho da Dê', credenciais: ['a'], pessoas: [], convite: null, em: 42 });
+    assert.deepEqual(boa.opcoes, { desafio: 'x.y', rpId: 'site', rpNome: 'Cantinho da Dê', credenciais: ['a'], cadastrados: 2, ativados: 1, convite: null, em: 42 });
 
     assert.deepEqual(await pedirOpcoes('a.b', null, async () => new Response('', { status: 429 })), { ok: false, erro: 'muitas_tentativas' });
     assert.deepEqual(await pedirOpcoes('a.b', null, async () => json({ success: true })), { ok: false, erro: 'resposta_invalida' });
@@ -154,7 +156,7 @@ describe('passkey.js: peças', () => {
   });
 
   test('ativarCelular: cancelamento e aparelho que já tem a credencial', async () => {
-    const base = { token: 'a.b', opcoes: OPCOES, quem: { ordem: 1, cpf: '52998224725' }, fetchFn: async () => assert.fail('não devia chamar') };
+    const base = { token: 'a.b', opcoes: OPCOES, quem: { cpf: '52998224725' }, fetchFn: async () => assert.fail('não devia chamar') };
     const cancelou = { create: async () => { throw new DOMException('não', 'NotAllowedError'); } };
     assert.deepEqual(await ativarCelular({ ...base, credenciais: cancelou }), { ok: false, erro: 'biometria_cancelada' });
     const repetido = { create: async () => { throw new DOMException('já', 'InvalidStateError'); } };
@@ -247,14 +249,22 @@ describe('passkey.js + servidor: ativar e abrir', () => {
       }
       const tabela = url.pathname.split('/').pop();
       const filtro = (nome) => url.searchParams.get(nome)?.replace(/^eq\./, '');
-      if (tabela === 'hospedes') return json([{ ordem: 1, nome: 'Maria de Teste', cpf: CPF }]);
+      if (tabela === 'hospedes') {
+        return json([{ nome: 'Maria de Teste', cpf: CPF }].filter((h) => !filtro('cpf') || h.cpf === filtro('cpf')));
+      }
       if (tabela === 'passkey_tentativas') return init.method === 'POST' ? new Response(null, { status: 201 }) : json([]);
       if (init.method === 'POST') {
         passkeys.push(JSON.parse(init.body));
         return new Response(null, { status: 201 });
       }
       if (init.method === 'PATCH') return new Response(null, { status: 204 });
-      return json(passkeys.filter((k) => !filtro('credencial_id') || k.credencial_id === filtro('credencial_id')));
+      return json(
+        passkeys.filter(
+          (k) =>
+            (!filtro('credencial_id') || k.credencial_id === filtro('credencial_id')) &&
+            (!filtro('cpf') || k.cpf === filtro('cpf')),
+        ),
+      );
     };
     const dependencias = { env: ENV, fetch: banco, agora: () => new Date('2026-12-18T12:00:00Z'), log: { info() {}, warn() {}, error() {} } };
     const rotas = {
@@ -271,13 +281,18 @@ describe('passkey.js + servidor: ativar e abrir', () => {
     const celular = criarNavegador(ORIGEM);
 
     let { opcoes } = await pedirOpcoes(TOKEN, null, fetchDaPagina);
-    assert.deepEqual(opcoes.pessoas, [{ ordem: 1, nome: 'Maria de Teste', ativado: false }]);
+    assert.deepEqual([opcoes.cadastrados, opcoes.ativados], [1, 0]);
+
+    // Só o CPF: o nome vem do servidor, e só para quem está na reserva.
+    const quemE = await identificarHospede(TOKEN, CPF, fetchDaPagina);
+    assert.deepEqual(quemE, { ok: true, nome: 'Maria de Teste', ativado: false });
+    assert.deepEqual(await identificarHospede(TOKEN, '11144477735', fetchDaPagina), { ok: false, erro: 'cpf_nao_confere' });
 
     const ativacao = await ativarCelular({
       token: TOKEN,
       opcoes,
-      quem: { ordem: 1, cpf: CPF },
-      nome: 'Maria de Teste',
+      quem: { cpf: CPF },
+      nome: quemE.nome,
       credenciais: celular,
       fetchFn: fetchDaPagina,
     });
@@ -287,6 +302,7 @@ describe('passkey.js + servidor: ativar e abrir', () => {
 
     ({ opcoes } = await pedirOpcoes(TOKEN, null, fetchDaPagina));
     assert.equal(opcoes.credenciais.length, 1);
+    assert.equal((await identificarHospede(TOKEN, CPF, fetchDaPagina)).ativado, true);
 
     const assinatura = await assinarAbertura(opcoes, celular);
     assert.equal(assinatura.ok, true);
@@ -306,7 +322,7 @@ describe('passkey.js + servidor: ativar e abrir', () => {
     const r = await ativarCelular({
       token: TOKEN,
       opcoes,
-      quem: { ordem: 1, cpf: '11144477735' },
+      quem: { cpf: '11144477735' },
       credenciais: criarNavegador(ORIGEM),
       fetchFn: fetchDaPagina,
     });

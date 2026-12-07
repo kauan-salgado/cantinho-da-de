@@ -2,6 +2,7 @@ import {
   assinarAbertura,
   ativarCelular,
   celularJaAtivado,
+  identificarHospede,
   lembrarAtivacao,
   lerAtivacaoDoHash,
   mensagemErroBiometria,
@@ -25,6 +26,7 @@ const ERROS_DE_BIOMETRIA = new Set([
 /** Falhas que se resolvem tocando de novo: não mandam a pessoa ligar para a anfitriã. */
 const ERROS_PARA_TENTAR_DE_NOVO = new Set(['biometria_cancelada', 'desafio_invalido', 'celular_nao_ativado']);
 const INTERVALO_DE_RENOVACAO_MS = 60_000;
+const TAMANHO_DO_CPF = 11;
 const ERRO_RESPOSTA_INVALIDA = 'resposta_invalida';
 const ERRO_REDE = 'falha_na_rede';
 
@@ -115,7 +117,7 @@ function iniciarInterfacePortao() {
   const painel = document.querySelector('#portao-ativar');
   const painelTexto = document.querySelector('#portao-ativar-texto');
   const painelCampos = document.querySelector('#portao-ativar-campos');
-  const campoQuem = document.querySelector('#portao-quem');
+  const textoQuem = document.querySelector('#portao-quem');
   const campoCpf = document.querySelector('#portao-cpf');
   const botaoAtivar = document.querySelector('#portao-ativar-botao');
   const botaoJaAtivei = document.querySelector('#portao-ja-ativei');
@@ -127,23 +129,52 @@ function iniciarInterfacePortao() {
   let ativando = false;
   let renovacao;
   let ultimoErro = null;
+  /** Quem o CPF digitado identificou: { cpf, nome, ativado } ou null. */
+  let identificado = null;
+  /** Só oferece "Ativar este celular" depois que uma abertura falha na biometria. */
+  let aberturaFalhou = false;
 
   const conviteValido = () => Boolean(ativacao && opcoes?.convite?.valido);
 
-  function preencherPessoas() {
-    if (!campoQuem) return;
-    const escolhida = campoQuem.value;
-    campoQuem.replaceChildren(
-      ...(opcoes?.pessoas ?? []).map((pessoa) => {
-        const item = document.createElement('option');
-        item.value = String(pessoa.ordem);
-        item.textContent = pessoa.ativado ? `${pessoa.nome} (já ativado)` : pessoa.nome;
-        item.disabled = pessoa.ativado === true;
-        return item;
-      }),
-    );
-    if ([...campoQuem.options].some((o) => o.value === escolhida && !o.disabled)) campoQuem.value = escolhida;
-    else campoQuem.value = [...campoQuem.options].find((o) => !o.disabled)?.value ?? '';
+  const cpfDigitado = () => campoCpf.value.replace(/\D/g, '');
+
+  function mostrarQuem(texto) {
+    if (!textoQuem) return;
+    textoQuem.textContent = texto;
+    textoQuem.hidden = texto === '';
+  }
+
+  // O botão de ativar só libera depois que o CPF identificou alguém desta reserva.
+  function atualizarAtivar() {
+    const pronto = conviteValido() || Boolean(identificado && !identificado.ativado);
+    botaoAtivar.setAttribute('aria-disabled', pronto && !ativando ? 'false' : 'true');
+  }
+
+  // Com os 11 números digitados, pergunta ao servidor de quem é o CPF.
+  async function identificarPeloCpf() {
+    const cpf = cpfDigitado();
+    if (identificado?.cpf === cpf) return;
+    identificado = null;
+    mostrarQuem('');
+    atualizarAtivar();
+    if (cpf.length !== TAMANHO_DO_CPF) {
+      estado.textContent = '';
+      return;
+    }
+    estado.textContent = 'Conferindo o CPF…';
+    const pedido = token;
+    const resultado = await identificarHospede(pedido, cpf);
+    if (pedido !== token || cpfDigitado() !== cpf) return;
+    if (!resultado.ok) {
+      estado.textContent = mensagemErroBiometria(resultado.erro);
+      return;
+    }
+    identificado = { cpf, nome: resultado.nome, ativado: resultado.ativado };
+    mostrarQuem(resultado.nome);
+    estado.textContent = resultado.ativado
+      ? mensagemErroBiometria('ja_ativado')
+      : 'Agora toque em "Ativar Face ID neste celular".';
+    atualizarAtivar();
   }
 
   // Decide o que aparece: o botão de abrir ou o painel de ativar este celular.
@@ -152,26 +183,26 @@ function iniciarInterfacePortao() {
     const ativar = modo === 'ativar';
     painel.hidden = !ativar;
     botao.hidden = ativar;
-    if (botaoTrocar) botaoTrocar.hidden = ativar || !opcoes;
+    if (botaoTrocar) botaoTrocar.hidden = ativar || !opcoes || !aberturaFalhou;
     if (!ativar) return;
 
     const temCredencial = (opcoes?.credenciais.length ?? 0) > 0;
-    const temQuemAtivar = (opcoes?.pessoas ?? []).some((p) => !p.ativado);
+    const cadastrados = opcoes?.cadastrados ?? 0;
+    const temQuemAtivar = cadastrados > (opcoes?.ativados ?? 0);
     if (botaoJaAtivei) botaoJaAtivei.hidden = !temCredencial;
     if (conviteValido()) {
       painelCampos.hidden = true;
       painelTexto.textContent =
         `Convite da anfitriã para ${opcoes.convite.nome}. O portão abre com o Face ID ou a digital ` +
         'deste celular: ative uma vez e pronto.';
-      botaoAtivar.setAttribute('aria-disabled', 'false');
+      atualizarAtivar();
       return;
     }
-    preencherPessoas();
     painelCampos.hidden = !temQuemAtivar;
-    botaoAtivar.setAttribute('aria-disabled', temQuemAtivar ? 'false' : 'true');
+    atualizarAtivar();
     if (ativacao) {
       painelTexto.textContent = 'Este convite não vale mais. Peça um novo link à anfitriã.';
-    } else if ((opcoes?.pessoas ?? []).length === 0) {
+    } else if (cadastrados === 0) {
       painelTexto.textContent =
         'Por segurança, o portão abre com o Face ID ou a digital do celular de cada hóspede. ' +
         'Primeiro faça o pré-check-in pelo link que a anfitriã enviou; depois volte aqui para ativar.';
@@ -181,7 +212,7 @@ function iniciarInterfacePortao() {
     } else {
       painelTexto.textContent =
         'Por segurança, o portão abre com o Face ID ou a digital do seu celular. ' +
-        'Ative uma vez neste aparelho: escolha seu nome e confirme o CPF do pré-check-in.';
+        'Ative uma vez neste aparelho: digite o CPF que você informou no pré-check-in.';
     }
   }
 
@@ -235,20 +266,14 @@ function iniciarInterfacePortao() {
       quem = { ativacao };
       nome = opcoes.convite.nome;
     } else {
-      const ordem = Number(campoQuem.value);
-      const cpf = campoCpf.value.replace(/\D/g, '');
-      if (!Number.isInteger(ordem) || ordem < 1) {
-        estado.textContent = 'Escolha o seu nome na lista.';
-        campoQuem.focus();
-        return;
-      }
-      if (cpf.length !== 11) {
+      if (cpfDigitado().length !== TAMANHO_DO_CPF) {
         estado.textContent = 'Digite os 11 números do seu CPF.';
         campoCpf.focus();
         return;
       }
-      quem = { ordem, cpf };
-      nome = opcoes.pessoas.find((p) => p.ordem === ordem)?.nome ?? '';
+      if (!identificado || identificado.cpf !== cpfDigitado() || identificado.ativado) return;
+      quem = { cpf: identificado.cpf };
+      nome = identificado.nome;
     }
 
     ativando = true;
@@ -258,22 +283,29 @@ function iniciarInterfacePortao() {
     const resultado = await ativarCelular({ token, opcoes, quem, nome });
     ativando = false;
     botaoAtivar.textContent = 'Ativar Face ID neste celular';
+    // Face ID cancelado: a pessoa continua identificada e só toca de novo. Nos outros
+    // casos (sucesso, CPF recusado, já ativado) o CPF precisa ser conferido outra vez.
+    if (resultado.erro !== 'biometria_cancelada') identificado = null;
 
     await carregarOpcoes({ silencioso: true });
     if (resultado.ok) {
       lembrarAtivacao(token, true);
       campoCpf.value = '';
+      mostrarQuem('');
+      aberturaFalhou = false;
       modo = 'abrir';
       mostrarModo();
       atualizarBotao();
       estado.textContent = 'Celular ativado. Para abrir, toque no botão e confirme com o Face ID ou a digital.';
       return;
     }
+    if (!identificado) mostrarQuem('');
     mostrarModo();
     estado.textContent = mensagemErroBiometria(resultado.erro);
   }
 
   botaoAtivar?.addEventListener('click', ativarEsteCelular);
+  campoCpf?.addEventListener('input', identificarPeloCpf);
   botaoJaAtivei?.addEventListener('click', () => {
     lembrarAtivacao(token, true);
     modo = 'abrir';
@@ -308,6 +340,9 @@ function iniciarInterfacePortao() {
       ativacao = novaAtivacao;
       opcoes = null;
       ultimoErro = null;
+      identificado = null;
+      aberturaFalhou = false;
+      mostrarQuem('');
       prepararBiometria();
       maquina = { status: 'parado', trava: 0, erro: null };
       mensagemErro = '';
@@ -407,6 +442,8 @@ function iniciarInterfacePortao() {
         : { ok: false, erro: assinatura.erro };
     }
     ultimoErro = resultado.ok ? null : resultado.erro;
+    aberturaFalhou = !resultado.ok && ERROS_DE_BIOMETRIA.has(resultado.erro);
+    mostrarModo();
     // Cada desafio serve para uma abertura: já deixa o próximo pronto.
     carregarOpcoes({ silencioso: true }).then(() => {
       if (resultado.erro === 'celular_nao_ativado') {

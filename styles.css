@@ -375,6 +375,14 @@ main {
 }
 
 .portao-campo:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
+.portao-quem {
+  margin: 0;
+  padding-left: 0.75rem;
+  border-left: 3px solid var(--accent);
+  font-weight: 600;
+  color: var(--text);
+}
+.portao-quem[hidden] { display: none; }
 
 .portao-link {
   display: block;
