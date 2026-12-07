@@ -16,6 +16,14 @@
     Cache-Control = "no-store"
     Referrer-Policy = "no-referrer"
 
+# Pré-check-in do hóspede: o link carrega o token da reserva e a página recebe CPF.
+[[headers]]
+  for = "/cadastro.html"
+  [headers.values]
+    X-Robots-Tag = "noindex, nofollow"
+    Cache-Control = "no-store"
+    Referrer-Policy = "no-referrer"
+
 [[redirects]]
   from = "/scripts/*"
   to = "/404.html"
@@ -30,6 +38,12 @@
 
 [[redirects]]
   from = "/netlify/*"
+  to = "/404.html"
+  status = 404
+  force = true
+
+[[redirects]]
+  from = "/supabase/*"
   to = "/404.html"
   status = 404
   force = true

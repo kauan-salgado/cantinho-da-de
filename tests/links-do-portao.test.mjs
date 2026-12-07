@@ -195,7 +195,13 @@ describe('links-do-portao: sucesso', () => {
       ],
     );
     for (const item of lista) {
-      assert.deepEqual(Object.keys(item).sort(), ['entrada', 'link', 'saida', 'tipo']);
+      assert.deepEqual(Object.keys(item).sort(), ['entrada', 'link', 'linkCadastro', 'reservaId', 'saida', 'tipo']);
+      // O link do cadastro leva outro token: não confere com o segredo do portão.
+      assert.match(item.linkCadastro, new RegExp(`^${ORIGEM}/cadastro\\.html#reserva=[\\w-]+\\.[\\w-]+$`));
+      assert.match(item.reservaId, /^\d+-\d+$/);
+      const tokenCadastro = item.linkCadastro.split('#reserva=')[1];
+      assert.notEqual(tokenCadastro, item.link.split('#portao=')[1]);
+      assert.equal(validarToken(tokenCadastro, ENV.GATE_LINK_SECRET, AGORA, { margemAntesMs: 1e12 }).motivo, 'assinatura');
       assert.ok(item.link.startsWith(`${ORIGEM}/#portao=`), item.link);
     }
 

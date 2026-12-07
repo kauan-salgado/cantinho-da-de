@@ -18,13 +18,21 @@
 
 import { validarToken } from './lib/token.mjs';
 import { criarClienteTuya, TuyaErro } from './lib/tuya.mjs';
+import {
+  TAMANHO_MAXIMO_CORPO,
+  STATUS_POR_MOTIVO,
+  emBrasilia,
+  falha,
+  lerObjetoJson,
+  responder,
+} from './lib/http.mjs';
+
+export { TAMANHO_MAXIMO_CORPO };
 
 export const config = {
   path: '/api/abrir-portao',
   rateLimit: { windowLimit: 5, windowSize: 60, aggregateBy: ['ip', 'domain'] },
 };
-
-export const TAMANHO_MAXIMO_CORPO = 1024; // bytes; um token tem ~110 caracteres
 
 /** O link vale a partir do horário exato do check-in... */
 export const MARGEM_ANTES_MS = 0;
@@ -33,80 +41,9 @@ export const MARGEM_DEPOIS_MS = 0;
 
 const VARIAVEIS = ['TUYA_ACCESS_ID', 'TUYA_ACCESS_SECRET', 'TUYA_DEVICE_ID', 'GATE_LINK_SECRET'];
 
-const STATUS_POR_MOTIVO = {
-  malformado: [400, 'token_malformado'],
-  assinatura: [401, 'token_invalido'],
-  antes_da_entrada: [403, 'fora_do_periodo'],
-  depois_da_saida: [403, 'fora_do_periodo'],
-};
-
-const formatadorBrasilia = new Intl.DateTimeFormat('en-US', {
-  timeZone: 'America/Sao_Paulo',
-  hourCycle: 'h23',
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-});
-
-// "AAAA-MM-DD HH:MM:SS" no horário de Brasília.
-function emBrasilia(data) {
-  const p = Object.fromEntries(formatadorBrasilia.formatToParts(data).map((x) => [x.type, x.value]));
-  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
-}
-
-function responder(status, corpo, extras = {}) {
-  return new Response(JSON.stringify(corpo), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extras,
-    },
-  });
-}
-
-const falha = (status, error, extras) => responder(status, { success: false, error }, extras);
-
-// Lê o corpo parando assim que passar do limite. Devolve null se exceder.
-async function lerCorpoLimitado(req, limite) {
-  const declarado = Number(req.headers.get('content-length'));
-  if (Number.isFinite(declarado) && declarado > limite) return null;
-  if (!req.body) return '';
-
-  const leitor = req.body.getReader();
-  const pedacos = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await leitor.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > limite) {
-      await leitor.cancel().catch(() => {});
-      return null;
-    }
-    pedacos.push(value);
-  }
-  return Buffer.concat(pedacos).toString('utf8');
-}
-
 async function extrairToken(req) {
-  let texto;
-  try {
-    texto = await lerCorpoLimitado(req, TAMANHO_MAXIMO_CORPO);
-  } catch {
-    return null;
-  }
-  if (texto === null) return null;
-  try {
-    const corpo = JSON.parse(texto);
-    if (corpo === null || typeof corpo !== 'object' || Array.isArray(corpo)) return null;
-    return typeof corpo.token === 'string' ? corpo.token : null;
-  } catch {
-    return null;
-  }
+  const corpo = await lerObjetoJson(req);
+  return typeof corpo?.token === 'string' ? corpo.token : null;
 }
 
 export function criarHandler({
