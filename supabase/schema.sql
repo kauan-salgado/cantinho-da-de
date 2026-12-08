@@ -127,13 +127,14 @@ alter table public.passkey_tentativas enable row level security;
 -- Não referencia `reservas`: o ajuste costuma ser feito antes de existir cadastro.
 create table if not exists public.ajustes_reserva (
   reserva_id      text primary key check (reserva_id ~ '^\d{1,12}-\d{1,12}$'),
-  checkin         text check (checkin is null or checkin ~ '^\d{2}:\d{2}$'),
-  checkout        text check (checkout is null or checkout ~ '^\d{2}:\d{2}$'),
+  checkin         text check (checkin is null or checkin ~ '^([01]\d|2[0-3]):[0-5]\d$'),
+  checkout        text check (checkout is null or checkout ~ '^([01]\d|2[0-3]):[0-5]\d$'),
   limite_pessoas  smallint check (limite_pessoas is null or limite_pessoas between 1 and 30),
   atualizado_em   timestamptz not null default now()
 );
 
 alter table public.ajustes_reserva enable row level security;
+revoke all on table public.ajustes_reserva from anon, authenticated;
 revoke all on table public.passkey_tentativas from anon, authenticated;
 
 -- Gravação atômica do cadastro de uma reserva: cria/atualiza a reserva, apaga as pessoas
