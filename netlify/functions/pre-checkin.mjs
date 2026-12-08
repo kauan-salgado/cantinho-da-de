@@ -5,6 +5,9 @@
 //
 // O token é o do link do cadastro (segredo derivado, ver lib/cadastro.mjs): o link do
 // portão não é aceito aqui, e o daqui não abre o portão. Vale desde já até o check-out.
+// Com o cadastro ENVIADO, a resposta traz `guia`: o caminho do guia já com o controle do
+// portão desta reserva, para o hóspede receber um link só. Antes do cadastro, não vai.
+// (O portão continua pedindo o Face ID de um CPF cadastrado, dentro do período.)
 // Horários e limite de pessoas podem ter sido ajustados pelo anfitrião (lib/ajustes.mjs):
 // o que vale é o que está no banco para esta reserva.
 //
@@ -17,7 +20,7 @@
 // conferir no log do deploy (etapa de pós-processamento) se foi aceita.
 //   https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
 
-import { validarToken } from './lib/token.mjs';
+import { criarToken, validarToken } from './lib/token.mjs';
 import { STATUS_POR_MOTIVO, emBrasilia, falha, lerObjetoJson, responder } from './lib/http.mjs';
 import {
   VALIDADE_ANTES_MS,
@@ -93,6 +96,7 @@ export function criarHandler({
     }
 
     const id = reservaId(periodo);
+    const guia = `/#portao=${criarToken(periodo, env.GATE_LINK_SECRET)}`;
     try {
       const banco = criarClienteSupabase({
         url: env.SUPABASE_URL,
@@ -114,6 +118,7 @@ export function criarHandler({
           limitePessoas,
           enviado,
           nomes,
+          ...(enviado ? { guia } : {}),
         });
       }
 
@@ -133,7 +138,7 @@ export function criarHandler({
           `${emBrasilia(efetivo.entrada)} a ${emBrasilia(efetivo.saida)} (horário de Brasília); ` +
           `${registro.hospedes.length} pessoas`,
       );
-      return responder(200, { success: true, total: registro.hospedes.length });
+      return responder(200, { success: true, total: registro.hospedes.length, guia });
     } catch (erro) {
       // SupabaseErro já vem sem segredo e sem dado de hóspede; outros erros: só o nome.
       const detalhe = erro instanceof SupabaseErro ? `${erro.tipo}: ${erro.message}` : erro?.name;

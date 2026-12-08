@@ -160,6 +160,7 @@ describe('pre-checkin: com o banco', () => {
         limitePessoas: 6,
         enviado: true,
         nomes: ['Maria de Teste', 'João de Teste'],
+        guia: `/#portao=${TOKEN_PORTAO}`,
       },
     });
     const url = new URL(chamadas[0].url);
@@ -172,12 +173,13 @@ describe('pre-checkin: com o banco', () => {
     const { handler } = montar(criarPreCheckin, { respostas: [() => json([])] });
     const r = await pedir(handler, '/api/pre-checkin', { token: TOKEN_CADASTRO, acao: 'ver' });
     assert.deepEqual([r.corpo.enviado, r.corpo.nomes], [false, []]);
+    assert.ok(!('guia' in r.corpo), 'sem cadastro enviado, o link do portão não sai');
   });
 
   test('"enviar" grava normalizado numa chamada só e não põe dado pessoal no log', async () => {
     const { handler, chamadas, linhas } = montar(criarPreCheckin, { respostas: [() => json(2)] });
     const r = await pedir(handler, '/api/pre-checkin', ENVIO);
-    assert.deepEqual(r, { status: 200, corpo: { success: true, total: 2 } });
+    assert.deepEqual(r, { status: 200, corpo: { success: true, total: 2, guia: `/#portao=${TOKEN_PORTAO}` } });
     assert.equal(chamadas.length, 1);
     assert.equal(chamadas[0].url, `${ENV.SUPABASE_URL}/rest/v1/rpc/registrar_pre_checkin`);
     const { p } = JSON.parse(chamadas[0].init.body);
