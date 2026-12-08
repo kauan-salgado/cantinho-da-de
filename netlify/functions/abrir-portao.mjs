@@ -18,14 +18,17 @@
 // Ordem: método → configuração → corpo → token → biometria → Tuya. Token inválido ou
 // biometria que não confere nunca chegam à Tuya. Sem banco configurado, o portão NÃO abre
 // pelo link (falha fechada): resta o controle físico.
-// Janela de uso: exatamente do check-in ao check-out, sem folga (MARGEM_*_MS = 0,
-// aplicadas aqui no servidor; o token guarda só as datas reais, que são as que vão ao log).
+// Janela de uso: exatamente do check-in ao check-out, sem folga. O horário pode ter sido
+// ajustado pelo anfitrião (lib/ajustes.mjs): o token é aceito com até 24 h de folga só para
+// chegar à consulta do ajuste no banco, e quem decide é o período efetivo. Se o banco não
+// responder, o portão não abre (falha fechada).
 // Na Tuya: switch_1 true → 1 s → switch_1 false (desligamento de segurança, ver lib/tuya.mjs).
 
 import { validarToken } from './lib/token.mjs';
 import { criarClienteTuya, TuyaErro } from './lib/tuya.mjs';
 import { reservaId } from './lib/cadastro.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
+import { FOLGA_DO_AJUSTE_MS, foraDoPeriodo, periodoEfetivo } from './lib/ajustes.mjs';
 import { desafioValido, verificarAssinatura } from './lib/webauthn.mjs';
 import {
   STATUS_POR_MOTIVO,
@@ -51,12 +54,7 @@ export const MARGEM_DEPOIS_MS = 0;
 const VARIAVEIS = ['TUYA_ACCESS_ID', 'TUYA_ACCESS_SECRET', 'TUYA_DEVICE_ID', 'GATE_LINK_SECRET'];
 
 // Confere a biometria. Devolve null se confere, ou a resposta de erro a devolver.
-async function conferirBiometria({ corpo, id, origem, instante, env, fetch, log }) {
-  const problema = problemaDoSupabase(env);
-  if (problema) {
-    log.error(`abrir-portao: banco da biometria indisponível: ${problema}`);
-    return falha(503, 'biometria_indisponivel');
-  }
+async function conferirBiometria({ corpo, id, origem, instante, env, banco, log }) {
   const resposta = corpo.passkey;
   if (resposta === null || typeof resposta !== 'object' || typeof resposta.id !== 'string') {
     return falha(401, 'biometria_necessaria');
@@ -65,14 +63,8 @@ async function conferirBiometria({ corpo, id, origem, instante, env, fetch, log 
     return falha(401, 'desafio_invalido');
   }
 
-  let banco;
   let chave;
   try {
-    banco = criarClienteSupabase({
-      url: env.SUPABASE_URL,
-      chave: env.SUPABASE_SERVICE_ROLE_KEY,
-      fetch: fetch ?? globalThis.fetch,
-    });
     chave = await banco.buscarPasskey(id, resposta.id);
   } catch (erro) {
     const detalhe = erro instanceof SupabaseErro ? `${erro.tipo}: ${erro.message}` : erro?.name;
@@ -122,21 +114,45 @@ export function criarHandler({
 
     const instante = agora();
     const validacao = validarToken(token, env.GATE_LINK_SECRET, instante, {
-      margemAntesMs: MARGEM_ANTES_MS,
-      margemDepoisMs: MARGEM_DEPOIS_MS,
+      margemAntesMs: MARGEM_ANTES_MS + FOLGA_DO_AJUSTE_MS,
+      margemDepoisMs: MARGEM_DEPOIS_MS + FOLGA_DO_AJUSTE_MS,
     });
     if (!validacao.ok) {
       const [status, codigo] = STATUS_POR_MOTIVO[validacao.motivo] ?? [400, 'token_malformado'];
       return falha(status, codigo);
     }
 
+    const problema = problemaDoSupabase(env);
+    if (problema) {
+      log.error(`abrir-portao: banco da biometria indisponível: ${problema}`);
+      return falha(503, 'biometria_indisponivel');
+    }
+    const id = reservaId(validacao);
+    const banco = criarClienteSupabase({
+      url: env.SUPABASE_URL,
+      chave: env.SUPABASE_SERVICE_ROLE_KEY,
+      fetch: fetch ?? globalThis.fetch,
+    });
+
+    // Horário que vale de verdade: o do link, com o ajuste do anfitrião (se houver).
+    let periodo;
+    try {
+      periodo = periodoEfetivo(validacao, await banco.buscarAjuste(id));
+    } catch (erro) {
+      const detalhe = erro instanceof SupabaseErro ? `${erro.tipo}: ${erro.message}` : erro?.name;
+      log.error(`abrir-portao: falha ao buscar o ajuste da reserva (${detalhe})`);
+      return falha(502, 'falha_na_biometria');
+    }
+    const motivo = foraDoPeriodo(periodo, instante);
+    if (motivo) return falha(...STATUS_POR_MOTIVO[motivo]);
+
     const recusa = await conferirBiometria({
       corpo,
-      id: reservaId(validacao),
+      id,
       origem: new URL(req.url).origin,
       instante,
       env,
-      fetch,
+      banco,
       log,
     });
     if (recusa) return recusa;
@@ -167,8 +183,8 @@ export function criarHandler({
     }
 
     log.info(
-      `portão aberto em ${emBrasilia(instante)}; reserva de ${emBrasilia(validacao.entrada)} ` +
-        `a ${emBrasilia(validacao.saida)} (horário de Brasília)`,
+      `portão aberto em ${emBrasilia(instante)}; reserva de ${emBrasilia(periodo.entrada)} ` +
+        `a ${emBrasilia(periodo.saida)} (horário de Brasília)`,
     );
     return responder(200, { success: true });
   };

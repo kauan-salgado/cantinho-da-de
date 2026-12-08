@@ -120,6 +120,21 @@ create table if not exists public.passkey_tentativas (
 create index if not exists passkey_tentativas_reserva_idx on public.passkey_tentativas (reserva_id, em);
 
 alter table public.passkey_tentativas enable row level security;
+
+-- Ajuste por reserva, feito pelo anfitrião no /links.html: horário de check-in, horário de
+-- check-out e limite de pessoas. Campo nulo = vale o padrão (14h, 11h, 6 pessoas).
+-- O link do hóspede não muda: as funções consultam esta tabela pelo id da reserva.
+-- Não referencia `reservas`: o ajuste costuma ser feito antes de existir cadastro.
+create table if not exists public.ajustes_reserva (
+  reserva_id      text primary key check (reserva_id ~ '^\d{1,12}-\d{1,12}$'),
+  checkin         text check (checkin is null or checkin ~ '^([01]\d|2[0-3]):[0-5]\d$'),
+  checkout        text check (checkout is null or checkout ~ '^([01]\d|2[0-3]):[0-5]\d$'),
+  limite_pessoas  smallint check (limite_pessoas is null or limite_pessoas between 1 and 30),
+  atualizado_em   timestamptz not null default now()
+);
+
+alter table public.ajustes_reserva enable row level security;
+revoke all on table public.ajustes_reserva from anon, authenticated;
 revoke all on table public.passkey_tentativas from anon, authenticated;
 
 -- Gravação atômica do cadastro de uma reserva: cria/atualiza a reserva, apaga as pessoas
@@ -135,14 +150,19 @@ security definer
 set search_path = ''
 as $$
 declare
-  v_id    text := p ->> 'id';
-  v_total integer;
+  v_id     text := p ->> 'id';
+  v_total  integer;
+  v_limite integer;
 begin
   if v_id is null or v_id !~ '^\d{1,12}-\d{1,12}$' then
     raise exception 'reserva invalida' using errcode = '22023';
   end if;
+  -- 6 pessoas por padrão; o anfitrião pode mudar o limite desta reserva (ajustes_reserva).
+  select coalesce(
+    (select a.limite_pessoas from public.ajustes_reserva a where a.reserva_id = v_id), 6
+  ) into v_limite;
   if jsonb_typeof(p -> 'hospedes') is distinct from 'array'
-     or jsonb_array_length(p -> 'hospedes') not between 1 and 6 then
+     or jsonb_array_length(p -> 'hospedes') not between 1 and v_limite then
     raise exception 'lista de hospedes invalida' using errcode = '22023';
   end if;
 

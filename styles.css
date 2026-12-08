@@ -1753,6 +1753,12 @@ footer {
   font: 400 1rem 'IBM Plex Mono', monospace;
 }
 
+/* Ajustar reserva: check-in, check-out e limite de pessoas lado a lado quando cabe. */
+.ajuste-admin { display: grid; gap: 0.6rem; }
+.ajuste-admin-campos { display: grid; gap: 0.6rem; grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr)); }
+.ajuste-admin-grupo { display: grid; gap: 0.35rem; min-width: 0; }
+.ajuste-admin .cadastro-admin-botao { justify-self: start; }
+
 .aparelhos-admin-campo:focus-visible { outline: 3px solid var(--accent2); outline-offset: 2px; }
 .aparelhos-admin-resultado { display: grid; gap: 0.5rem; }
 .aparelhos-admin-resultado:empty { display: none; }

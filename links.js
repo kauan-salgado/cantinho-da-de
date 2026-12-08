@@ -92,7 +92,9 @@ async function chamarCadastros(corpo, fetchFn) {
     }
     if (dados?.success === true) return { ok: true, dados: dados.data ?? dados };
     if (dados?.success === false && typeof dados.error === 'string') {
-      return { ok: false, erro: dados.error };
+      return typeof dados.campo === 'string'
+        ? { ok: false, erro: dados.error, campo: dados.campo }
+        : { ok: false, erro: dados.error };
     }
     return { ok: false, erro: 'resposta_invalida' };
   } catch {
@@ -134,7 +136,96 @@ export async function buscarCadastros(senha, fetchFn = globalThis.fetch) {
     enviadoEm: textoOuVazio(cadastro.enviadoEm),
     pessoas: cadastro.pessoas.map(lerPessoa),
   }));
-  return { ok: true, cadastros, aparelhos: lerAparelhos(resultado.dados.aparelhos) };
+  return {
+    ok: true,
+    cadastros,
+    aparelhos: lerAparelhos(resultado.dados.aparelhos),
+    ajustes: lerAjustes(resultado.dados.ajustes),
+  };
+}
+
+// ── Ajuste por reserva: horário de check-in, de check-out e limite de pessoas ──
+
+export const CHECKIN_PADRAO = '14:00';
+export const CHECKOUT_PADRAO = '11:00';
+export const LIMITE_PADRAO = 6;
+export const LIMITE_MAXIMO = 30;
+const RE_HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const horaOuNada = (valor) => (typeof valor === 'string' && RE_HORA.test(valor) ? valor : null);
+const limiteOuNada = (valor) =>
+  (Number.isInteger(valor) && valor >= 1 && valor <= LIMITE_MAXIMO ? valor : null);
+
+function lerUmAjuste(a) {
+  return {
+    reservaId: a.reservaId,
+    checkin: horaOuNada(a.checkin),
+    checkout: horaOuNada(a.checkout),
+    limitePessoas: limiteOuNada(a.limitePessoas),
+  };
+}
+
+function lerAjustes(lista) {
+  if (!Array.isArray(lista)) return [];
+  return lista.filter((a) => typeof a?.reservaId === 'string').map(lerUmAjuste);
+}
+
+/** O que vale para a reserva: o ajuste salvo, ou o padrão em cada campo sem ajuste. */
+export function valoresDaReserva(ajustes, reservaId) {
+  const ajuste = (ajustes ?? []).find((a) => a.reservaId === reservaId);
+  return {
+    checkin: ajuste?.checkin ?? CHECKIN_PADRAO,
+    checkout: ajuste?.checkout ?? CHECKOUT_PADRAO,
+    limitePessoas: ajuste?.limitePessoas ?? LIMITE_PADRAO,
+  };
+}
+
+/** "14:00" → "14h"; "10:30" → "10h30". */
+export function horaCurta(hora) {
+  const partes = RE_HORA.test(textoOuVazio(hora)) ? hora.split(':') : null;
+  if (!partes) return '';
+  return `${Number(partes[0])}h${partes[1] === '00' ? '' : partes[1]}`;
+}
+
+/** Linha de horários da reserva; o limite só aparece quando foge do padrão. */
+export function textoDosHorarios({ checkin, checkout, limitePessoas }) {
+  const horarios = `Check-in às ${horaCurta(checkin)} · Check-out às ${horaCurta(checkout)}`;
+  return limitePessoas === LIMITE_PADRAO ? horarios : `${horarios} · até ${limitePessoas} pessoas`;
+}
+
+/** Campos do formulário → pedido: o que está no padrão vai vazio (volta a seguir o padrão). */
+export function montarAjuste({ checkin, checkout, limitePessoas }) {
+  const limite = Number(limitePessoas);
+  return {
+    checkin: checkin === CHECKIN_PADRAO ? '' : checkin,
+    checkout: checkout === CHECKOUT_PADRAO ? '' : checkout,
+    limitePessoas: limitePessoas === '' || limite === LIMITE_PADRAO ? '' : limite,
+  };
+}
+
+/** Salva o ajuste. O link do hóspede não muda. Nunca lança: devolve { ok, ... }. */
+export async function salvarAjuste(senha, reservaId, campos, fetchFn = globalThis.fetch) {
+  const pedido = { senha, acao: 'ajustar', reservaId, ...montarAjuste(campos) };
+  const resultado = await chamarCadastros(pedido, fetchFn);
+  if (!resultado.ok) return resultado;
+  return { ok: true, ajuste: lerUmAjuste({ ...resultado.dados.ajuste, reservaId }) };
+}
+
+export function mensagemDeErroDoAjuste(codigo, campo) {
+  if (codigo === 'dados_invalidos') {
+    const porCampo = {
+      checkin: 'Confira o horário do check-in.',
+      checkout: 'Confira o horário do check-out: ele precisa ficar depois do check-in.',
+      limitePessoas: `O limite de pessoas vai de 1 a ${LIMITE_MAXIMO}.`,
+    };
+    return porCampo[campo] ?? 'Confira os campos do ajuste.';
+  }
+  const mensagens = {
+    senha_invalida: 'Senha incorreta. Digite a senha de novo.',
+    muitas_tentativas: 'Muitas tentativas seguidas. Aguarde um minuto e tente de novo.',
+    cadastro_indisponivel: 'O banco está indisponível no momento.',
+  };
+  return mensagens[codigo] ?? 'Não foi possível salvar o ajuste agora.';
 }
 
 // ── Face ID do portão: celulares ativados ──
@@ -313,6 +404,7 @@ function iniciarPaginaLinks() {
   let reservas = [];
   let cadastros = null; // null = cadastros indisponíveis
   let aparelhos = [];
+  let ajustes = [];
   const temporizadores = new WeakMap();
 
   function criarBotaoCopiar({ classe, rotulo, texto, falha }) {
@@ -545,10 +637,64 @@ function iniciarPaginaLinks() {
     return bloco;
   }
 
+  // Campo com rótulo do formulário de ajuste.
+  function criarCampoDoAjuste(id, rotulo, atributos) {
+    const grupo = criarElemento('div', 'ajuste-admin-grupo');
+    const etiqueta = criarElemento('label', 'aparelhos-admin-rotulo', rotulo);
+    etiqueta.htmlFor = id;
+    const campo = Object.assign(criarElemento('input', 'aparelhos-admin-campo'), { id, ...atributos });
+    grupo.append(etiqueta, campo);
+    return { grupo, campo };
+  }
+
+  // Bloco "Ajustar reserva": horário de check-in, de check-out e limite de pessoas.
+  function criarBlocoDoAjuste(reserva) {
+    const valores = valoresDaReserva(ajustes, reserva.reservaId);
+    const bloco = criarElemento('form', 'cadastro-admin ajuste-admin');
+    bloco.noValidate = true;
+    const base = `ajuste-${reserva.reservaId}`;
+    const checkin = criarCampoDoAjuste(`${base}-checkin`, 'Check-in', { type: 'time', value: valores.checkin, required: true });
+    const checkout = criarCampoDoAjuste(`${base}-checkout`, 'Check-out', { type: 'time', value: valores.checkout, required: true });
+    const pessoas = criarCampoDoAjuste(`${base}-pessoas`, 'Limite de pessoas', {
+      type: 'number', min: '1', max: String(LIMITE_MAXIMO), step: '1', inputMode: 'numeric', value: String(valores.limitePessoas),
+    });
+    const campos = criarElemento('div', 'ajuste-admin-campos');
+    campos.append(checkin.grupo, checkout.grupo, pessoas.grupo);
+    const salvar = criarElemento('button', 'cadastro-admin-botao', 'Salvar ajuste');
+    salvar.type = 'submit';
+
+    bloco.addEventListener('submit', async (evento) => {
+      evento.preventDefault();
+      if (salvar.getAttribute('aria-disabled') === 'true') return;
+      salvar.setAttribute('aria-disabled', 'true');
+      status.textContent = 'Salvando o ajuste…';
+      const resultado = await salvarAjuste(senha, reserva.reservaId, {
+        checkin: checkin.campo.value,
+        checkout: checkout.campo.value,
+        limitePessoas: pessoas.campo.value.trim(),
+      });
+      if (!resultado.ok) {
+        salvar.setAttribute('aria-disabled', 'false');
+        status.textContent = mensagemDeErroDoAjuste(resultado.erro, resultado.campo);
+        return;
+      }
+      ajustes = [...ajustes.filter((a) => a.reservaId !== reserva.reservaId), resultado.ajuste];
+      desenhar();
+      status.textContent = `Ajuste salvo: ${textoDosHorarios(valoresDaReserva(ajustes, reserva.reservaId))}. Os links continuam os mesmos.`;
+    });
+    bloco.append(
+      criarElemento('p', 'cadastro-admin-situacao', 'Ajustar reserva'),
+      criarElemento('p', 'cadastro-admin-detalhes', 'Vale para o portão, o Face ID e o cadastro. O link não muda.'),
+      campos,
+      salvar,
+    );
+    return bloco;
+  }
+
   function criarItem(reserva) {
     const item = criarElemento('li', 'links-item');
     const periodo = criarElemento('h2', 'links-periodo', formatarPeriodo(reserva.entrada, reserva.saida));
-    const horarios = criarElemento('p', 'links-horarios', 'Check-in às 14h · Check-out às 11h');
+    const horarios = criarElemento('p', 'links-horarios', textoDosHorarios(valoresDaReserva(ajustes, reserva.reservaId)));
     const tipo = criarElemento('span', 'links-tipo', reserva.tipo === 'bloqueio' ? 'Bloqueio manual' : 'Reserva');
     const copiar = criarBotaoCopiar({
       classe: 'links-copy',
@@ -559,7 +705,7 @@ function iniciarPaginaLinks() {
     item.append(periodo, horarios, tipo, copiar, criarBlocoDoCadastro(reserva));
     // Sem o banco não há como conferir a biometria: o bloco só aparece com ele no ar.
     if (cadastros !== null && typeof reserva.reservaId === 'string') {
-      item.append(criarBlocoDosAparelhos(reserva));
+      item.append(criarBlocoDoAjuste(reserva), criarBlocoDosAparelhos(reserva));
     }
     return item;
   }
@@ -614,6 +760,7 @@ function iniciarPaginaLinks() {
     reservas = resultado.reservas;
     cadastros = resultadoCadastros.ok ? resultadoCadastros.cadastros : null;
     aparelhos = resultadoCadastros.ok ? resultadoCadastros.aparelhos : [];
+    ajustes = resultadoCadastros.ok ? resultadoCadastros.ajustes : [];
     const aviso = cadastros === null ? ` ${AVISO_CADASTROS_INDISPONIVEIS}.` : '';
 
     if (reservas.length === 0 && (cadastros ?? []).length === 0) {

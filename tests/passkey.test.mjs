@@ -30,7 +30,7 @@ const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 
 // Banco de mentira: só o que as funções usam das tabelas `hospedes` e `passkeys`.
-function criarBanco({ fora = false } = {}) {
+function criarBanco({ fora = false, ajustes = [] } = {}) {
   const hospedes = [
     { reserva_id: ID, ordem: 1, nome: 'Maria de Teste', cpf: CPF_A },
     { reserva_id: ID, ordem: 2, nome: 'João de Teste', cpf: CPF_B },
@@ -52,6 +52,7 @@ function criarBanco({ fora = false } = {}) {
     const tabela = url.pathname.split('/').pop();
     const q = url.searchParams;
 
+    if (tabela === 'ajustes_reserva') return json(ajustes);
     if (tabela === 'hospedes') {
       return json(
         hospedes.filter(
@@ -159,7 +160,8 @@ describe('passkey: recusas antes do banco', () => {
       [{ token: criarToken(PERIODO, 'outro-segredo') }, ANTES, 401, 'token_invalido'],
       // O link do cadastro não serve para ativar o Face ID do portão.
       [{ token: criarToken(PERIODO, segredoCadastro(ENV.GATE_LINK_SECRET)) }, ANTES, 401, 'token_invalido'],
-      [{}, new Date('2026-12-21T14:00:01Z'), 403, 'fora_do_periodo'],
+      // Mais de 24 h depois do check-out: nem consulta o ajuste.
+      [{}, new Date('2026-12-22T14:00:01Z'), 403, 'fora_do_periodo'],
     ];
     for (const [corpo, agora, status, erro] of casos) {
       const m = montar({ agora, banco: criarBanco({ fora: true }) });

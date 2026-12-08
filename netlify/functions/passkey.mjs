@@ -12,7 +12,7 @@
 //
 // Abrir o portão continua em /api/abrir-portao, que agora exige a assinatura do celular.
 // Aqui o token vale desde antes do check-in (para a pessoa chegar com o celular pronto)
-// até o check-out; ativar não abre nada.
+// até o check-out (o ajustado pelo anfitrião, se houver: lib/ajustes.mjs); ativar não abre nada.
 //
 // Adivinhar CPF: quem segura é a trava POR RESERVA no banco (5 CPFs errados por hora travam
 // a ativação por CPF daquela reserva; o convite do anfitrião continua valendo). O limite por
@@ -23,6 +23,7 @@
 import { validarToken } from './lib/token.mjs';
 import { VALIDADE_ANTES_MS, cpfValido, reservaId } from './lib/cadastro.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
+import { FOLGA_DO_AJUSTE_MS, foraDoPeriodo, periodoEfetivo } from './lib/ajustes.mjs';
 import { STATUS_POR_MOTIVO, emBrasilia, falha, lerObjetoJson, responder } from './lib/http.mjs';
 import { criarDesafio, desafioValido, lerAtivacao, verificarRegistro } from './lib/webauthn.mjs';
 
@@ -61,6 +62,7 @@ export function criarHandler({
     const segredo = env.GATE_LINK_SECRET;
     const validacao = validarToken(corpo.token, segredo, instante, {
       margemAntesMs: VALIDADE_ANTES_MS,
+      margemDepoisMs: FOLGA_DO_AJUSTE_MS,
     });
     if (!validacao.ok) {
       const [status, codigo] = STATUS_POR_MOTIVO[validacao.motivo] ?? [400, 'token_malformado'];
@@ -88,10 +90,17 @@ export function criarHandler({
         fetch: fetch ?? globalThis.fetch,
       });
 
+      // O check-out que vale é o ajustado pelo anfitrião, se houver.
+      const periodo = periodoEfetivo(validacao, await banco.buscarAjuste(id));
+      const motivo = foraDoPeriodo(periodo, instante, { antesMs: VALIDADE_ANTES_MS });
+      if (motivo) return falha(...STATUS_POR_MOTIVO[motivo]);
+
       if (corpo.acao === 'opcoes') {
         const situacao = await banco.situacaoDoFaceId(id);
         return responder(200, {
           success: true,
+          entrada: periodo.entrada.toISOString(),
+          saida: periodo.saida.toISOString(),
           desafio: criarDesafio({ reservaId: id, agora: instante, segredo }),
           rpId: new URL(origem).hostname,
           rpNome: NOME_DO_SITE,

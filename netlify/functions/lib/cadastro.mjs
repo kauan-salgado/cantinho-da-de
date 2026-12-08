@@ -133,8 +133,9 @@ const recusa = (campo) => ({ ok: false, campo });
  * "responsavel.cpf", "hospedes" (lista inválida ou gente demais), "hospedes.<i>.nome"
  * (i a partir de 0, na ordem enviada), "chegada", "placa", "ocasiao", "aceitaOfertas",
  * "aceitaTermos". CPF repetido aponta para a segunda ocorrência.
+ * `maximoPessoas`: o limite desta reserva (6, salvo ajuste do anfitrião), contando o responsável.
  */
-export function validarCadastro(corpo) {
+export function validarCadastro(corpo, { maximoPessoas = MAXIMO_PESSOAS } = {}) {
   if (!ehObjeto(corpo)) return recusa('responsavel');
   const { responsavel, hospedes, aceitaOfertas, aceitaTermos } = corpo;
 
@@ -149,7 +150,7 @@ export function validarCadastro(corpo) {
     if (titular[campo] === null) return recusa(`responsavel.${campo}`);
   }
 
-  if (!Array.isArray(hospedes) || hospedes.length > MAXIMO_PESSOAS - 1) return recusa('hospedes');
+  if (!Array.isArray(hospedes) || hospedes.length > maximoPessoas - 1) return recusa('hospedes');
   const cpfsVistos = new Set([titular.cpf]);
   const demais = [];
   for (const [i, hospede] of hospedes.entries()) {
