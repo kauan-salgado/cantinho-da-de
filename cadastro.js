@@ -335,10 +335,18 @@ async function chamarApi(corpo, fetchFn) {
   }
 }
 
+const GUIA_SEM_PORTAO = '/';
+const FORMATO_DO_GUIA = /^\/#portao=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+/** Caminho do guia com o portão da reserva; fora do formato esperado, só o guia. */
+export function lerGuia(valor) {
+  return typeof valor === 'string' && FORMATO_DO_GUIA.test(valor) ? valor : GUIA_SEM_PORTAO;
+}
+
 export async function verReserva(token, fetchFn = globalThis.fetch) {
   const resultado = await chamarApi({ token, acao: 'ver' }, fetchFn);
   if (!resultado.ok) return resultado;
-  const { reserva, enviado, nomes, limitePessoas } = resultado.dados;
+  const { reserva, enviado, nomes, limitePessoas, guia } = resultado.dados;
   const formatoValido = typeof reserva?.entrada === 'string'
     && typeof reserva?.saida === 'string'
     && typeof enviado === 'boolean'
@@ -351,6 +359,7 @@ export async function verReserva(token, fetchFn = globalThis.fetch) {
     limitePessoas: lerLimite(limitePessoas),
     enviado,
     nomes: [...nomes],
+    guia: lerGuia(guia),
   };
 }
 
@@ -358,7 +367,7 @@ export async function enviarCadastro(corpo, fetchFn = globalThis.fetch) {
   const resultado = await chamarApi(corpo, fetchFn);
   if (!resultado.ok) return resultado;
   const total = Number.isInteger(resultado.dados.total) ? resultado.dados.total : 1 + corpo.hospedes.length;
-  return { ok: true, total };
+  return { ok: true, total, guia: lerGuia(resultado.dados.guia) };
 }
 
 // ── Interface (só no navegador) ────────────────────────────────────────────
@@ -462,7 +471,7 @@ function iniciarCadastro() {
   const el = Object.fromEntries([
     'aviso', 'aviso-titulo', 'aviso-texto', 'tentar', 'estadia', 'resumo', 'resumo-titulo', 'resultado',
     'nomes', 'refazer', 'form', 'pessoas', 'adicionar', 'contagem', 'chegada', 'placa', 'ocasiao',
-    'ofertas', 'termos', 'enviar', 'status', 'titulo-pessoas', 'limite',
+    'ofertas', 'termos', 'enviar', 'status', 'titulo-pessoas', 'limite', 'guia',
   ].map((nome) => [nome, document.getElementById(`cadastro-${nome}`)]));
   if (Object.values(el).some((elemento) => !elemento)) return;
 
@@ -524,7 +533,8 @@ function iniciarCadastro() {
     el.status.textContent = '';
   }
 
-  function mostrarResumo(nomes, acabouDeEnviar) {
+  function mostrarResumo(nomes, acabouDeEnviar, guia) {
+    el.guia.setAttribute('href', guia);
     el['resumo-titulo'].textContent = acabouDeEnviar ? 'Tudo certo' : 'Cadastro já enviado';
     el.resultado.textContent = acabouDeEnviar
       ? MENSAGEM_SUCESSO
@@ -578,7 +588,7 @@ function iniciarCadastro() {
       el.estadia.hidden = true;
     }
     limparFormulario();
-    if (resultado.enviado) mostrarResumo(resultado.nomes, false);
+    if (resultado.enviado) mostrarResumo(resultado.nomes, false, resultado.guia);
     else mostrarSecao('form');
   }
 
@@ -617,7 +627,7 @@ function iniciarCadastro() {
 
     if (resultado.ok) {
       el.status.textContent = '';
-      mostrarResumo([corpo.responsavel.nome, ...corpo.hospedes.map((hospede) => hospede.nome)], true);
+      mostrarResumo([corpo.responsavel.nome, ...corpo.hospedes.map((hospede) => hospede.nome)], true, resultado.guia);
       return;
     }
     const traducao = traduzirErro(resultado.erro, resultado.campo);

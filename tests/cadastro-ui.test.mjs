@@ -12,6 +12,7 @@ import {
   validarCampo,
   validarFormulario,
   verReserva,
+  lerGuia,
 } from '../cadastro.js';
 import {
   casarCadastros,
@@ -107,7 +108,7 @@ test('enviarCadastro manda POST para /api/pre-checkin', async () => {
     pedido = { url, init };
     return new Response(JSON.stringify({ success: true, total: 2 }));
   });
-  assert.deepEqual(r, { ok: true, total: 2 });
+  assert.deepEqual(r, { ok: true, total: 2, guia: '/' });
   assert.equal(pedido.url, '/api/pre-checkin');
   assert.equal(pedido.init.method, 'POST');
   assert.equal(JSON.parse(pedido.init.body).token, 'aaa.bbb');
@@ -203,3 +204,17 @@ test('placas: a tela lê e envia mais de um carro como o servidor espera', async
     a.equal((await ver('t', com({}))).limitePessoas, 6);
   });
 }
+
+test('guia com portão só é aceito no formato do link; o resto vira o guia simples', async () => {
+  assert.equal(lerGuia('/#portao=abc_DEF-1.xyz'), '/#portao=abc_DEF-1.xyz');
+  for (const ruim of [undefined, null, 7, '', 'https://exemplo.invalid/#portao=a.b', '//exemplo.invalid/#portao=a.b', '/#portao=a', 'javascript:alert(1)']) {
+    assert.equal(lerGuia(ruim), '/');
+  }
+  const corpo = { success: true, total: 2, guia: '/#portao=aaa.bbb' };
+  const r = await enviarCadastro(montarCorpo('aaa.bbb', VALORES), async () => new Response(JSON.stringify(corpo)));
+  assert.equal(r.guia, '/#portao=aaa.bbb');
+  const visto = await verReserva('t', async () => new Response(JSON.stringify({
+    success: true, reserva: { entrada: 'a', saida: 'b' }, enviado: true, nomes: ['Maria de Teste'], guia: '/#portao=aaa.bbb',
+  })));
+  assert.equal(visto.guia, '/#portao=aaa.bbb');
+});
