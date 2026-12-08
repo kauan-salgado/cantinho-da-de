@@ -10,6 +10,24 @@ const FUSO = 'America/Sao_Paulo';
 const DIAS_DA_SEMANA = ['dom', 'seg', 'ter', 'qua', 'qui', 'sex', 'sáb'];
 
 export const MAXIMO_PESSOAS = 6;
+/** Teto do limite que o anfitrião pode dar a uma reserva (igual a lib/ajustes.mjs). */
+export const LIMITE_MAXIMO = 30;
+
+/** O limite desta reserva, como veio do servidor; qualquer coisa estranha vira o padrão. */
+export function lerLimite(valor) {
+  return Number.isInteger(valor) && valor >= 1 && valor <= LIMITE_MAXIMO ? valor : MAXIMO_PESSOAS;
+}
+
+export const mensagemDoLimite = (limite) =>
+  `O cadastro aceita até ${limite} ${limite === 1 ? 'pessoa' : 'pessoas'}, contando o responsável.`;
+
+/** Texto sob o título "Quem vai...": o limite desta reserva. */
+export const textoDoLimite = (limite) =>
+  (limite === 1 ? 'Só 1 pessoa: você.' : `Até ${limite} pessoas, contando você.`);
+
+/** Acima das 6 camas, a lista é de quem vai estar na casa, não só de quem dorme. */
+export const tituloDasPessoas = (limite) =>
+  (limite > MAXIMO_PESSOAS ? 'Quem vai estar na casa' : 'Quem vai dormir');
 export const NOME_MINIMO = 5;
 export const NOME_MAXIMO = 80;
 export const EMAIL_MAXIMO = 120;
@@ -48,7 +66,7 @@ const MENSAGENS_DE_CAMPO = Object.freeze({
   ocasiao: `Use até ${OCASIAO_MAXIMO} caracteres.`,
   aceitaTermos: 'Marque esta confirmação para concluir o cadastro.',
   aceitaOfertas: 'Não entendi esta opção. Marque ou desmarque de novo.',
-  hospedes: `O cadastro aceita até ${MAXIMO_PESSOAS} pessoas, contando o responsável.`,
+  hospedes: mensagemDoLimite(MAXIMO_PESSOAS),
 });
 
 const MENSAGENS_DE_ERRO = Object.freeze({
@@ -178,7 +196,7 @@ function errosDeCpfRepetido(pessoas, caminhos) {
  * Devolve a lista de erros na ordem em que os campos aparecem na tela
  * (vazia = pode enviar); cada erro tem o `campo` no formato que o servidor usa.
  */
-export function validarFormulario(valores) {
+export function validarFormulario(valores, { maximoPessoas = MAXIMO_PESSOAS } = {}) {
   const pessoas = Array.isArray(valores?.pessoas) ? valores.pessoas : [];
   const caminhos = pessoas.map((_, i) => (i === 0 ? 'responsavel' : `hospedes.${i - 1}`));
   const repetidos = errosDeCpfRepetido(pessoas, caminhos);
@@ -189,8 +207,8 @@ export function validarFormulario(valores) {
     return [...errosDaPessoa(pessoa, prefixo, campos), ...repetidos.filter((e) => e.campo === `${prefixo}.cpf`)];
   });
 
-  const excesso = pessoas.length > MAXIMO_PESSOAS
-    ? [{ campo: 'hospedes', mensagem: MENSAGENS_DE_CAMPO.hospedes }]
+  const excesso = pessoas.length > maximoPessoas
+    ? [{ campo: 'hospedes', mensagem: mensagemDoLimite(maximoPessoas) }]
     : [];
   const gerais = ['chegada', 'placa', 'ocasiao']
     .filter((tipo) => !VALIDADORES[tipo](valores?.[tipo] ?? ''))
@@ -320,14 +338,20 @@ async function chamarApi(corpo, fetchFn) {
 export async function verReserva(token, fetchFn = globalThis.fetch) {
   const resultado = await chamarApi({ token, acao: 'ver' }, fetchFn);
   if (!resultado.ok) return resultado;
-  const { reserva, enviado, nomes } = resultado.dados;
+  const { reserva, enviado, nomes, limitePessoas } = resultado.dados;
   const formatoValido = typeof reserva?.entrada === 'string'
     && typeof reserva?.saida === 'string'
     && typeof enviado === 'boolean'
     && Array.isArray(nomes)
     && nomes.every((nome) => typeof nome === 'string');
   if (!formatoValido) return { ok: false, erro: ERRO_RESPOSTA_INVALIDA };
-  return { ok: true, reserva: { entrada: reserva.entrada, saida: reserva.saida }, enviado, nomes: [...nomes] };
+  return {
+    ok: true,
+    reserva: { entrada: reserva.entrada, saida: reserva.saida },
+    limitePessoas: lerLimite(limitePessoas),
+    enviado,
+    nomes: [...nomes],
+  };
 }
 
 export async function enviarCadastro(corpo, fetchFn = globalThis.fetch) {
@@ -438,12 +462,14 @@ function iniciarCadastro() {
   const el = Object.fromEntries([
     'aviso', 'aviso-titulo', 'aviso-texto', 'tentar', 'estadia', 'resumo', 'resumo-titulo', 'resultado',
     'nomes', 'refazer', 'form', 'pessoas', 'adicionar', 'contagem', 'chegada', 'placa', 'ocasiao',
-    'ofertas', 'termos', 'enviar', 'status',
+    'ofertas', 'termos', 'enviar', 'status', 'titulo-pessoas', 'limite',
   ].map((nome) => [nome, document.getElementById(`cadastro-${nome}`)]));
   if (Object.values(el).some((elemento) => !elemento)) return;
 
   let token = null;
   let enviando = false;
+  // Limite desta reserva: 6, salvo ajuste do anfitrião (vem do servidor ao abrir).
+  let limite = MAXIMO_PESSOAS;
 
   function mostrarSecao(nome) {
     for (const secao of ['aviso', 'resumo', 'form']) el[secao].hidden = secao !== nome;
@@ -466,11 +492,11 @@ function iniciarCadastro() {
   function desenharPessoas(pessoas, indiceNovo = -1) {
     el.pessoas.replaceChildren(...pessoas.map((pessoa, i) => criarCartaoDaPessoa(i, pessoa, removerPessoa)));
     el.pessoas.children[indiceNovo]?.classList.add('cadastro-pessoa-nova');
-    const cheio = pessoas.length >= MAXIMO_PESSOAS;
+    const cheio = pessoas.length >= limite;
     el.adicionar.setAttribute('aria-disabled', String(cheio));
     el.contagem.textContent = cheio
-      ? `${MAXIMO_PESSOAS} de ${MAXIMO_PESSOAS} pessoas: a casa está completa.`
-      : `${pessoas.length} de ${MAXIMO_PESSOAS} pessoas`;
+      ? `${limite} de ${limite} pessoas: a lista está completa.`
+      : `${pessoas.length} de ${limite} pessoas`;
   }
 
   function removerPessoa(indice) {
@@ -542,6 +568,9 @@ function iniciarCadastro() {
       );
       return;
     }
+    limite = resultado.limitePessoas;
+    el['titulo-pessoas'].textContent = tituloDasPessoas(limite);
+    el.limite.textContent = textoDoLimite(limite);
     try {
       el.estadia.textContent = formatarEstadia(resultado.reserva);
       el.estadia.hidden = false;
@@ -571,7 +600,7 @@ function iniciarCadastro() {
     evento.preventDefault();
     if (enviando || !token) return;
     const valores = lerValores();
-    const erros = validarFormulario(valores);
+    const erros = validarFormulario(valores, { maximoPessoas: limite });
     if (erros.length > 0) {
       mostrarErros(erros);
       el.status.textContent = erros.length === 1
@@ -593,7 +622,10 @@ function iniciarCadastro() {
     }
     const traducao = traduzirErro(resultado.erro, resultado.campo);
     el.status.textContent = traducao.mensagem;
-    if (traducao.idFoco) mostrarErros([{ campo: resultado.campo, mensagem: traducao.mensagemDoCampo }]);
+    if (traducao.idFoco) {
+      const mensagem = resultado.campo === 'hospedes' ? mensagemDoLimite(limite) : traducao.mensagemDoCampo;
+      mostrarErros([{ campo: resultado.campo, mensagem }]);
+    }
   });
 
   el.refazer.addEventListener('click', () => {

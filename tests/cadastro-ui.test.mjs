@@ -169,3 +169,37 @@ test('placas: a tela lê e envia mais de um carro como o servidor espera', async
   assert.equal(detalhesDaChegada({ placa: 'ABC1D23, XYZ9K88' }), 'Placas ABC1D23, XYZ9K88');
   assert.match(ler('cadastro.html'), /Mais de um carro\?/);
 });
+
+// ── Limite de pessoas por reserva ──
+{
+  const { lerLimite, mensagemDoLimite, textoDoLimite, tituloDasPessoas, validarFormulario: validar, verReserva: ver } =
+    await import('../cadastro.js');
+  const { test: t } = await import('node:test');
+  const { default: a } = await import('node:assert/strict');
+
+  t('limite: o que vem estranho do servidor vira 6', () => {
+    a.deepEqual([lerLimite(10), lerLimite(undefined), lerLimite(0), lerLimite(31), lerLimite('10')], [10, 6, 6, 6, 6]);
+  });
+
+  t('limite: textos acompanham o limite da reserva', () => {
+    a.equal(textoDoLimite(6), 'Até 6 pessoas, contando você.');
+    a.equal(textoDoLimite(10), 'Até 10 pessoas, contando você.');
+    a.equal(tituloDasPessoas(6), 'Quem vai dormir');
+    a.equal(tituloDasPessoas(10), 'Quem vai estar na casa');
+    a.match(mensagemDoLimite(10), /até 10 pessoas/);
+  });
+
+  t('limite: validarFormulario usa o limite da reserva', () => {
+    const pessoas = Array.from({ length: 7 }, () => ({ nome: '', cpf: '' }));
+    const excesso = (opcoes) => validar({ pessoas, aceitaTermos: true }, opcoes).filter((e) => e.campo === 'hospedes');
+    a.equal(excesso().length, 1);
+    a.equal(excesso({ maximoPessoas: 10 }).length, 0);
+  });
+
+  t('limite: verReserva devolve o limite da reserva', async () => {
+    const corpo = { success: true, reserva: { entrada: '2026-12-08T17:00:00.000Z', saida: '2026-12-09T14:00:00.000Z' }, enviado: false, nomes: [] };
+    const com = (extra) => async () => new Response(JSON.stringify({ ...corpo, ...extra }));
+    a.equal((await ver('t', com({ limitePessoas: 10 }))).limitePessoas, 10);
+    a.equal((await ver('t', com({}))).limitePessoas, 6);
+  });
+}

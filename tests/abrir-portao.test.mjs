@@ -45,12 +45,13 @@ function corpoCompleto(agora = AGORA, { celular = CELULAR, mudar } = {}) {
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 
-function montar({ env = ENV_COMPLETO, respostas, agora = AGORA, banco = 'ok' } = {}) {
+function montar({ env = ENV_COMPLETO, respostas, agora = AGORA, banco = 'ok', ajustes = [] } = {}) {
   const chamadas = [];
   const chamadasAoBanco = [];
   const responderBanco = (url, init) => {
     chamadasAoBanco.push({ url, metodo: init.method });
     if (banco === 'fora') throw new TypeError('fetch failed');
+    if (new globalThis.URL(url).pathname.endsWith('/ajustes_reserva')) return json(ajustes);
     if (init.method === 'PATCH') {
       return banco === 'uso-falha' ? new Response('{}', { status: 500 }) : new Response(null, { status: 204 });
     }
@@ -390,8 +391,10 @@ describe('abrir-portao', () => {
   test('sucesso consulta a credencial desta reserva e anota o uso', async () => {
     const { handler, chamadasAoBanco } = montar();
     await handler(post(corpoCompleto()));
-    assert.deepEqual(chamadasAoBanco.map((c) => c.metodo), ['GET', 'PATCH']);
+    assert.deepEqual(chamadasAoBanco.map((c) => c.metodo), ['GET', 'GET', 'PATCH']);
+    assert.ok(chamadasAoBanco[0].url.includes(`ajustes_reserva?`));
     assert.ok(chamadasAoBanco[0].url.includes(`reserva_id=eq.${RESERVA}`));
+    assert.ok(chamadasAoBanco[1].url.includes(`reserva_id=eq.${RESERVA}`));
   });
 
   test('falha ao anotar o uso não impede a abertura', async () => {

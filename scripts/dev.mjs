@@ -125,6 +125,7 @@ export function criarSupabaseFalso({ url, chave }) {
   const passkeys = [];
   const usadas = new Set();
   const tentativas = [];
+  const ajustes = new Map();
 
   // Filtros "coluna=eq.valor" e "coluna=not.is.null" do PostgREST, só o que é usado.
   const confere = (linha, consulta) =>
@@ -174,7 +175,7 @@ export function criarSupabaseFalso({ url, chave }) {
   function registrar(p) {
     const pessoas = p?.hospedes;
     if (typeof p?.id !== 'string' || !/^\d{1,12}-\d{1,12}$/.test(p.id)) return json({ code: '22023' }, 400);
-    if (!Array.isArray(pessoas) || pessoas.length < 1 || pessoas.length > 6) return json({ code: '22023' }, 400);
+    if (!Array.isArray(pessoas) || pessoas.length < 1 || pessoas.length > (ajustes.get(p.id)?.limite_pessoas ?? 6)) return json({ code: '22023' }, 400);
     if (new Set(pessoas.map((h) => h.cpf)).size !== pessoas.length) return json({ code: '23505' }, 409);
     const criadoEm = new Date().toISOString();
     reservas.set(p.id, {
@@ -227,6 +228,18 @@ export function criarSupabaseFalso({ url, chave }) {
     }
     if (recurso === 'reservas' && metodo === 'GET') {
       return json(filtrar(searchParams).map((r) => aplicarSelect(r, searchParams.get('select'))));
+    }
+    if (recurso === 'ajustes_reserva' && metodo === 'GET') {
+      return json([...ajustes.values()].filter((a) => confere(a, searchParams)));
+    }
+    if (recurso === 'ajustes_reserva' && metodo === 'POST') {
+      const linha = JSON.parse(init.body ?? '{}');
+      ajustes.set(linha.reserva_id, linha);
+      return new Response(null, { status: 201 });
+    }
+    if (recurso === 'reservas' && metodo === 'PATCH') {
+      for (const r of filtrar(searchParams)) Object.assign(r, JSON.parse(init.body ?? '{}'));
+      return new Response(null, { status: 204 });
     }
     if (recurso === 'passkeys') return tabelaPasskeys(metodo, searchParams, init.body);
     if (recurso === 'ativacoes_usadas' && metodo === 'POST') {

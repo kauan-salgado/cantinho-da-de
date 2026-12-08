@@ -5,9 +5,11 @@
 //
 // O token é o do link do cadastro (segredo derivado, ver lib/cadastro.mjs): o link do
 // portão não é aceito aqui, e o daqui não abre o portão. Vale desde já até o check-out.
+// Horários e limite de pessoas podem ter sido ajustados pelo anfitrião (lib/ajustes.mjs):
+// o que vale é o que está no banco para esta reserva.
 //
 // Ordem: método → GATE_LINK_SECRET → corpo → token → ação → Supabase configurado →
-// validação → Supabase. Token inválido nunca chega ao banco.
+// ajuste da reserva → validação → Supabase. Token inválido nunca chega ao banco.
 // Log: só instante, reserva (datas) e quantidade. Nunca nome, CPF, contato nem a chave.
 //
 // ATENÇÃO (limite por IP): o plano gratuito do Netlify aceita 2 regras de rate limit em
@@ -25,14 +27,21 @@ import {
   validarCadastro,
 } from './lib/cadastro.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
+import {
+  FOLGA_DO_AJUSTE_MS,
+  LIMITE_MAXIMO,
+  foraDoPeriodo,
+  limiteDePessoas,
+  periodoEfetivo,
+} from './lib/ajustes.mjs';
 
 export const config = {
   path: '/api/pre-checkin',
   rateLimit: { windowLimit: 10, windowSize: 60, aggregateBy: ['ip', 'domain'] },
 };
 
-/** Seis pessoas com nome, CPF e contato cabem com folga. */
-export const TAMANHO_MAXIMO_CORPO = 8 * 1024; // bytes
+/** Trinta pessoas (o teto do ajuste) com nome e CPF cabem com folga. */
+export const TAMANHO_MAXIMO_CORPO = 16 * 1024; // bytes
 
 const ACOES = new Set(['ver', 'enviar']);
 
@@ -56,6 +65,7 @@ export function criarHandler({
     const instante = agora();
     const validacao = validarToken(corpo.token, segredoCadastro(env.GATE_LINK_SECRET), instante, {
       margemAntesMs: VALIDADE_ANTES_MS,
+      margemDepoisMs: FOLGA_DO_AJUSTE_MS,
     });
     if (!validacao.ok) {
       const [status, codigo] = STATUS_POR_MOTIVO[validacao.motivo] ?? [400, 'token_malformado'];
@@ -71,9 +81,11 @@ export function criarHandler({
       return falha(503, 'cadastro_indisponivel');
     }
 
+    // Dado inválido não chega ao banco. O limite de pessoas DESTA reserva só se conhece
+    // depois de consultar o ajuste; aqui vale o teto, e a conta certa vem logo abaixo.
     let dados;
     if (corpo.acao === 'enviar') {
-      const conferido = validarCadastro(corpo);
+      const conferido = validarCadastro(corpo, { maximoPessoas: LIMITE_MAXIMO });
       if (!conferido.ok) {
         return responder(422, { success: false, error: 'dados_invalidos', campo: conferido.campo });
       }
@@ -88,21 +100,37 @@ export function criarHandler({
         fetch: fetch ?? globalThis.fetch,
       });
 
+      const ajuste = await banco.buscarAjuste(id);
+      const efetivo = periodoEfetivo(periodo, ajuste);
+      const motivo = foraDoPeriodo(efetivo, instante, { antesMs: VALIDADE_ANTES_MS });
+      if (motivo) return falha(...STATUS_POR_MOTIVO[motivo]);
+      const limitePessoas = limiteDePessoas(ajuste);
+
       if (corpo.acao === 'ver') {
         const { enviado, nomes } = await banco.buscarNomes(id);
         return responder(200, {
           success: true,
-          reserva: { entrada: periodo.entrada.toISOString(), saida: periodo.saida.toISOString() },
+          reserva: { entrada: efetivo.entrada.toISOString(), saida: efetivo.saida.toISOString() },
+          limitePessoas,
           enviado,
           nomes,
         });
       }
 
-      const registro = montarRegistro(dados, periodo, instante);
+      if (dados.hospedes.length + 1 > limitePessoas) {
+        return responder(422, { success: false, error: 'dados_invalidos', campo: 'hospedes', limitePessoas });
+      }
+
+      // O id continua sendo o do link; as datas gravadas são as que valem de verdade.
+      const registro = {
+        ...montarRegistro(dados, periodo, instante),
+        entrada: efetivo.entrada.toISOString(),
+        saida: efetivo.saida.toISOString(),
+      };
       await banco.registrar(registro);
       log.info(
         `pre-checkin: cadastro recebido em ${emBrasilia(instante)}; reserva de ` +
-          `${emBrasilia(periodo.entrada)} a ${emBrasilia(periodo.saida)} (horário de Brasília); ` +
+          `${emBrasilia(efetivo.entrada)} a ${emBrasilia(efetivo.saida)} (horário de Brasília); ` +
           `${registro.hospedes.length} pessoas`,
       );
       return responder(200, { success: true, total: registro.hospedes.length });

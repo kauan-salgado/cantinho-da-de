@@ -93,3 +93,63 @@ for (const [codigo, mensagem] of [
     assert.equal(mensagemDeErro(codigo), mensagem);
   });
 }
+
+// ── Ajuste por reserva ──
+{
+  const {
+    valoresDaReserva, horaCurta, textoDosHorarios, montarAjuste, salvarAjuste, mensagemDeErroDoAjuste, buscarCadastros,
+  } = await import('../links.js');
+  const { test } = await import('node:test');
+  const { default: assert } = await import('node:assert/strict');
+  const responder = (corpo, status = 200) => async (url, init) => {
+    responder.ultimo = JSON.parse(init.body);
+    return new Response(JSON.stringify(corpo), { status });
+  };
+
+  test('ajuste: sem ajuste valem 14h, 11h e 6 pessoas; com ajuste, o que foi salvo', () => {
+    assert.deepEqual(valoresDaReserva([], '1-2'), { checkin: '14:00', checkout: '11:00', limitePessoas: 6 });
+    const ajustes = [{ reservaId: '1-2', checkin: '10:00', checkout: null, limitePessoas: 10 }];
+    assert.deepEqual(valoresDaReserva(ajustes, '1-2'), { checkin: '10:00', checkout: '11:00', limitePessoas: 10 });
+    assert.deepEqual(valoresDaReserva(ajustes, '3-4').checkin, '14:00');
+  });
+
+  test('ajuste: linha de horários mostra o limite só quando foge do padrão', () => {
+    assert.equal(horaCurta('14:00'), '14h');
+    assert.equal(horaCurta('09:30'), '9h30');
+    assert.equal(horaCurta('lixo'), '');
+    assert.equal(textoDosHorarios({ checkin: '14:00', checkout: '11:00', limitePessoas: 6 }), 'Check-in às 14h · Check-out às 11h');
+    assert.equal(
+      textoDosHorarios({ checkin: '10:00', checkout: '16:30', limitePessoas: 10 }),
+      'Check-in às 10h · Check-out às 16h30 · até 10 pessoas',
+    );
+  });
+
+  test('ajuste: o que está no padrão vai vazio no pedido', () => {
+    assert.deepEqual(montarAjuste({ checkin: '14:00', checkout: '11:00', limitePessoas: '6' }), { checkin: '', checkout: '', limitePessoas: '' });
+    assert.deepEqual(montarAjuste({ checkin: '10:00', checkout: '16:00', limitePessoas: '10' }), { checkin: '10:00', checkout: '16:00', limitePessoas: 10 });
+    assert.equal(montarAjuste({ checkin: '14:00', checkout: '11:00', limitePessoas: '' }).limitePessoas, '');
+  });
+
+  test('ajuste: salvar envia a ação certa e devolve o ajuste; erro traz o campo', async () => {
+    const ok = responder({ success: true, ajuste: { checkin: '10:00', checkout: null, limitePessoas: 10 } });
+    const r = await salvarAjuste('senha-de-teste', '1-2', { checkin: '10:00', checkout: '11:00', limitePessoas: '10' }, ok);
+    assert.deepEqual(r, { ok: true, ajuste: { reservaId: '1-2', checkin: '10:00', checkout: null, limitePessoas: 10 } });
+    assert.deepEqual(responder.ultimo, {
+      senha: 'senha-de-teste', acao: 'ajustar', reservaId: '1-2', checkin: '10:00', checkout: '', limitePessoas: 10,
+    });
+    const ruim = await salvarAjuste('s', '1-2', { checkin: '10:00', checkout: '11:00', limitePessoas: '99' },
+      responder({ success: false, error: 'dados_invalidos', campo: 'limitePessoas' }, 422));
+    assert.deepEqual([ruim.ok, ruim.erro, ruim.campo], [false, 'dados_invalidos', 'limitePessoas']);
+    assert.match(mensagemDeErroDoAjuste(ruim.erro, ruim.campo), /1 a 30/);
+    assert.match(mensagemDeErroDoAjuste('dados_invalidos', 'checkout'), /depois do check-in/);
+    assert.match(mensagemDeErroDoAjuste('senha_invalida'), /Senha incorreta/);
+  });
+
+  test('ajuste: buscarCadastros devolve os ajustes e ignora linha malformada', async () => {
+    const r = await buscarCadastros('s', responder({
+      success: true, reservas: [], aparelhos: [],
+      ajustes: [{ reservaId: '1-2', checkin: '10:00', checkout: '99:99', limitePessoas: 10 }, { checkin: '10:00' }],
+    }));
+    assert.deepEqual(r.ajustes, [{ reservaId: '1-2', checkin: '10:00', checkout: null, limitePessoas: 10 }]);
+  });
+}

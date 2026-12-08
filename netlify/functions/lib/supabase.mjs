@@ -7,6 +7,7 @@
 // O texto do erro do banco NÃO é repassado, porque pode trazer dado de hóspede.
 
 import { reservaIdValido } from './cadastro.mjs';
+import { lerAjuste } from './ajustes.mjs';
 
 export const TIMEOUT_SUPABASE_MS = 8000;
 export const MAXIMO_RESERVAS_LISTADAS = 200;
@@ -132,6 +133,54 @@ export function criarClienteSupabase({ url, chave, fetch: fetchFn = globalThis.f
         .map((p) => p?.nome)
         .filter((nome) => typeof nome === 'string');
       return { enviado: nomes.length > 0, nomes };
+    },
+
+    // ── Ajustes por reserva (tabela ajustes_reserva) ─────────────────────────────────
+
+    /** O ajuste desta reserva (campos nulos = padrão). Sem linha no banco: tudo nulo. */
+    async buscarAjuste(id) {
+      exigirId(id);
+      const consulta = new URLSearchParams({
+        select: 'checkin,checkout,limite_pessoas',
+        reserva_id: `eq.${id}`,
+        limit: '1',
+      });
+      const [linha] = await lerLista(await chamar('GET', `ajustes_reserva?${consulta}`));
+      return lerAjuste(linha ?? null);
+    },
+
+    /** Grava (ou substitui) o ajuste da reserva. */
+    async gravarAjuste(id, ajuste, instante) {
+      exigirId(id);
+      await chamar('POST', 'ajustes_reserva?on_conflict=reserva_id', {
+        prefer: 'resolution=merge-duplicates,return=minimal',
+        corpo: {
+          reserva_id: id,
+          checkin: ajuste.checkin,
+          checkout: ajuste.checkout,
+          limite_pessoas: ajuste.limitePessoas,
+          atualizado_em: instante.toISOString(),
+        },
+      });
+    },
+
+    /** Todos os ajustes, para o painel do anfitrião. */
+    async listarAjustes() {
+      const consulta = new URLSearchParams({ select: 'reserva_id,checkin,checkout,limite_pessoas', limit: '500' });
+      const lista = await lerLista(await chamar('GET', `ajustes_reserva?${consulta}`));
+      return lista
+        .filter((a) => reservaIdValido(a?.reserva_id))
+        .map((a) => ({ reservaId: a.reserva_id, ...lerAjuste(a) }));
+    },
+
+    /** Leva o período ajustado ao cadastro já enviado (a lista da portaria mostra o horário certo). */
+    async atualizarPeriodoDaReserva(id, { entrada, saida }) {
+      exigirId(id);
+      const consulta = new URLSearchParams({ id: `eq.${id}` });
+      await chamar('PATCH', `reservas?${consulta}`, {
+        prefer: 'return=minimal',
+        corpo: { entrada: entrada.toISOString(), saida: saida.toISOString() },
+      });
     },
 
     /** Reservas com saída a partir de `saidaDesde`, com as pessoas, para o painel do anfitrião. */

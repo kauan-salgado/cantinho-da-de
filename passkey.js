@@ -77,7 +77,7 @@ export function mensagemErroBiometria(codigo) {
     biometria_indisponivel: 'A confirmação por biometria está fora do ar no momento.',
     falha_na_biometria: 'Não foi possível conferir a biometria agora.',
     fora_do_periodo:
-      'Este link só funciona durante a estadia, das 14h do dia do check-in até as 11h do dia do check-out.',
+      'Este link só funciona durante a estadia, do horário do check-in até o horário do check-out.',
     muitas_tentativas: 'Muitas tentativas seguidas. Aguarde um minuto e tente de novo.',
   };
   return mensagens[codigo] ?? 'Não foi possível concluir agora.';

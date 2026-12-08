@@ -5,6 +5,9 @@
 //   { senha, acao: "remover-aparelho", aparelhoId }       → a pessoa pode ativar outro celular
 //   { senha, acao: "link-ativacao", reservaId, nome }     → código de uso único para ativar o
 //                                           Face ID de quem não tem cadastro (família)
+//   { senha, acao: "ajustar", reservaId, checkin, checkout, limitePessoas } → horário de
+//                                           check-in/check-out ("HH:MM") e limite de pessoas
+//                                           desta reserva; campo vazio volta ao padrão
 //
 // Ordem: método → GATE_ADMIN_SECRET → corpo → senha → ação → Supabase configurado → Supabase.
 // Senha errada nunca chega ao banco. Esta resposta é a única que devolve CPF e contato.
@@ -19,6 +22,7 @@ import { emBrasilia, falha, lerObjetoJson, responder } from './lib/http.mjs';
 import { reservaIdValido } from './lib/cadastro.mjs';
 import { TAMANHO_MAXIMO_ROTULO, criarAtivacao } from './lib/webauthn.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
+import { periodoDoId, periodoEfetivo, validarAjuste } from './lib/ajustes.mjs';
 
 export const config = { path: '/api/cadastros' };
 
@@ -29,7 +33,7 @@ export const DIAS_APOS_A_SAIDA = 2;
 
 const DIA_MS = 24 * 60 * 60 * 1000;
 const TAMANHO_MINIMO_SENHA = 16;
-const ACOES = new Set(['listar', 'apagar', 'remover-aparelho', 'link-ativacao']);
+const ACOES = new Set(['listar', 'apagar', 'remover-aparelho', 'link-ativacao', 'ajustar']);
 const RE_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const limparNome = (texto) =>
@@ -39,6 +43,7 @@ const limparNome = (texto) =>
 function pedidoValido(corpo) {
   if (corpo.acao === 'apagar') return reservaIdValido(corpo.reservaId);
   if (corpo.acao === 'remover-aparelho') return typeof corpo.aparelhoId === 'string' && RE_UUID.test(corpo.aparelhoId);
+  if (corpo.acao === 'ajustar') return periodoDoId(corpo.reservaId) !== null;
   if (corpo.acao === 'link-ativacao') return reservaIdValido(corpo.reservaId) && limparNome(corpo.nome).length >= 2;
   return true;
 }
@@ -96,6 +101,16 @@ export function criarHandler({
       return responder(200, { success: true, ativacao });
     }
 
+    // Confere o ajuste antes de chegar ao banco.
+    let ajuste;
+    if (corpo.acao === 'ajustar') {
+      const conferido = validarAjuste(corpo, periodoDoId(corpo.reservaId));
+      if (!conferido.ok) {
+        return responder(422, { success: false, error: 'dados_invalidos', campo: conferido.campo });
+      }
+      ajuste = conferido.ajuste;
+    }
+
     const problema = problemaDoSupabase(env);
     if (problema) {
       log.error(`cadastros: cadastro indisponível: ${problema}`);
@@ -121,14 +136,33 @@ export function criarHandler({
         return responder(200, { success: true });
       }
 
+      if (corpo.acao === 'ajustar') {
+        await banco.gravarAjuste(corpo.reservaId, ajuste, instante);
+        // Se o cadastro já foi enviado, a lista da portaria passa a mostrar o horário novo.
+        const efetivo = periodoEfetivo(periodoDoId(corpo.reservaId), ajuste);
+        await banco.atualizarPeriodoDaReserva(corpo.reservaId, efetivo);
+        log.info(
+          `cadastros: reserva ${corpo.reservaId} ajustada em ${emBrasilia(instante)}: de ` +
+            `${emBrasilia(efetivo.entrada)} a ${emBrasilia(efetivo.saida)}, ` +
+            `limite ${ajuste.limitePessoas ?? 'padrão'}`,
+        );
+        return responder(200, {
+          success: true,
+          ajuste,
+          entrada: efetivo.entrada.toISOString(),
+          saida: efetivo.saida.toISOString(),
+        });
+      }
+
       const saidaDesde = new Date(instante.getTime() - DIAS_APOS_A_SAIDA * DIA_MS);
       const reservas = await banco.listar({ saidaDesde });
       const aparelhos = await banco.listarPasskeys();
+      const ajustes = await banco.listarAjustes();
       log.info(
         `cadastros: consulta em ${emBrasilia(instante)}; ${reservas.length} reservas com cadastro, ` +
           `${aparelhos.length} celulares ativados`,
       );
-      return responder(200, { success: true, reservas, aparelhos });
+      return responder(200, { success: true, reservas, aparelhos, ajustes });
     } catch (erro) {
       const detalhe = erro instanceof SupabaseErro ? `${erro.tipo}: ${erro.message}` : erro?.name;
       log.error(`cadastros: falha no cadastro ao ${corpo.acao} (${detalhe})`);

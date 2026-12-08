@@ -43,10 +43,16 @@ const ENVIO = Object.freeze({
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { 'content-type': 'application/json' } });
 
-function montar(criar, { env = ENV, respostas = [], agora = ANTES } = {}) {
+// `chamadas` não conta a consulta ao ajuste da reserva (respondida à parte por `ajustes`).
+function montar(criar, { env = ENV, respostas = [], agora = ANTES, ajustes = [] } = {}) {
   const chamadas = [];
+  const consultasDeAjuste = [];
   const fila = [...respostas];
   const fetch = async (url, init) => {
+    if (init.method === 'GET' && new URL(url).pathname.endsWith('/ajustes_reserva') && ajustes !== 'na-fila') {
+      consultasDeAjuste.push(String(url));
+      return json(ajustes);
+    }
     chamadas.push({ url: String(url), init });
     const r = fila.shift();
     if (!r) throw new Error('rede inesperada');
@@ -55,7 +61,7 @@ function montar(criar, { env = ENV, respostas = [], agora = ANTES } = {}) {
   const linhas = [];
   const anotar = (...a) => linhas.push(a.join(' '));
   const log = { info: anotar, error: anotar, warn: anotar };
-  return { handler: criar({ env, fetch, agora: () => agora, log }), chamadas, linhas };
+  return { handler: criar({ env, fetch, agora: () => agora, log }), chamadas, linhas, consultasDeAjuste };
 }
 
 async function pedir(handler, caminho, corpo, method = 'POST') {
@@ -97,7 +103,7 @@ describe('pre-checkin: recusas antes do banco', () => {
       [{ acao: 'ver' }, ANTES, 400, 'token_malformado'],
       [{ token: 'abc', acao: 'ver' }, ANTES, 400, 'token_malformado'],
       [{ token: TOKEN_PORTAO, acao: 'ver' }, ANTES, 401, 'token_invalido'],
-      [{ token: TOKEN_CADASTRO, acao: 'ver' }, new Date(SAIDA.getTime() + 1000), 403, 'fora_do_periodo'],
+      [{ token: TOKEN_CADASTRO, acao: 'ver' }, new Date(SAIDA.getTime() + 25 * 60 * 60 * 1000), 403, 'fora_do_periodo'],
       [{ token: TOKEN_CADASTRO, acao: 'espiar' }, ANTES, 400, 'acao_invalida'],
     ];
     for (const [corpo, agora, status, erro] of casos) {
@@ -124,7 +130,7 @@ describe('pre-checkin: recusas antes do banco', () => {
       [{ responsavel: { ...ENVIO.responsavel, cpf: '111.111.111-11' } }, 'responsavel.cpf'],
       [{ hospedes: [{ nome: 'João', cpf: CPF_B }] }, 'hospedes.0.nome'],
       [{ hospedes: [{ nome: 'João de Teste', cpf: CPF_A }] }, 'hospedes.0.cpf'],
-      [{ hospedes: Array.from({ length: 6 }, () => ENVIO.hospedes[0]) }, 'hospedes'],
+      [{ hospedes: Array.from({ length: 30 }, () => ENVIO.hospedes[0]) }, 'hospedes'],
       [{ aceitaTermos: false }, 'aceitaTermos'],
     ];
     for (const [troca, campo] of casos) {
@@ -151,6 +157,7 @@ describe('pre-checkin: com o banco', () => {
       corpo: {
         success: true,
         reserva: { entrada: ENTRADA.toISOString(), saida: SAIDA.toISOString() },
+        limitePessoas: 6,
         enviado: true,
         nomes: ['Maria de Teste', 'João de Teste'],
       },
