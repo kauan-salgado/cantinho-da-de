@@ -23,8 +23,37 @@ const ERROS_DE_BIOMETRIA = new Set([
   'biometria_indisponivel',
   'falha_na_biometria',
 ]);
+/** O portão só abre com o celular perto da casa: o que pode dar errado com a localização. */
+const MENSAGENS_DE_LOCALIZACAO = Object.freeze({
+  localizacao_negada:
+    'O portão só abre com o celular perto da casa, e para isso precisamos da sua localização. ' +
+    'No iPhone: Ajustes > Privacidade e Segurança > Serviços de Localização > Safari > "Durante o Uso do App". ' +
+    'No Android: toque no cadeado ao lado do endereço do site > Permissões > Localização > Permitir. ' +
+    'Depois toque de novo.',
+  localizacao_imprecisa:
+    'O celular não conseguiu uma localização precisa. Chegue perto do portão, em área aberta, e toque de novo. ' +
+    'No iPhone, confira se "Localização Precisa" está ligada em Ajustes > Privacidade e Segurança > ' +
+    'Serviços de Localização > Safari.',
+  longe_do_portao: 'Aproxime-se do portão para abrir.',
+  localizacao_indisponivel:
+    'Não foi possível obter a sua localização agora. Confira se a localização (GPS) do celular está ligada e toque de novo.',
+  localizacao_necessaria:
+    'Não foi possível obter a sua localização agora. Confira se a localização (GPS) do celular está ligada e toque de novo.',
+  sem_localizacao:
+    'Este navegador não informa a localização. Abra o link no Safari (iPhone) ou no Chrome (Android).',
+});
+/** Acima disto nem vale mandar ao servidor: ele recusaria (mesmo limite de lib/local.mjs). */
+export const PRECISAO_MAXIMA_M = 100;
+const ESPERA_DA_LOCALIZACAO_MS = 10_000;
+const IDADE_MAXIMA_DA_LOCALIZACAO_MS = 10_000;
+const PERMISSAO_NEGADA = 1; // GeolocationPositionError.PERMISSION_DENIED
 /** Falhas que se resolvem tocando de novo: não mandam a pessoa ligar para a anfitriã. */
-const ERROS_PARA_TENTAR_DE_NOVO = new Set(['biometria_cancelada', 'desafio_invalido', 'celular_nao_ativado']);
+const ERROS_PARA_TENTAR_DE_NOVO = new Set([
+  'biometria_cancelada',
+  'desafio_invalido',
+  'celular_nao_ativado',
+  ...Object.keys(MENSAGENS_DE_LOCALIZACAO),
+]);
 const INTERVALO_DE_RENOVACAO_MS = 60_000;
 const TAMANHO_DO_CPF = 11;
 const ERRO_RESPOSTA_INVALIDA = 'resposta_invalida';
@@ -37,8 +66,45 @@ export function mensagemErroPortao(codigo) {
   if (codigo === 'muitas_tentativas') {
     return 'Muitas tentativas seguidas. Aguarde um minuto e tente de novo.';
   }
+  if (Object.hasOwn(MENSAGENS_DE_LOCALIZACAO, codigo)) return MENSAGENS_DE_LOCALIZACAO[codigo];
   if (ERROS_DE_BIOMETRIA.has(codigo)) return mensagemErroBiometria(codigo);
   return 'Não foi possível abrir o portão agora.';
+}
+
+/**
+ * Pede a posição do celular, para o servidor conferir se está perto da casa.
+ * A posição só segue no pedido de abertura; a página não guarda nem mostra.
+ * @returns {Promise<{ ok: true, local: { lat: number, lng: number, precisao: number } } | { ok: false, erro: string }>}
+ */
+export function obterLocal(geo = globalThis.navigator?.geolocation) {
+  if (!geo || typeof geo.getCurrentPosition !== 'function') {
+    return Promise.resolve({ ok: false, erro: 'sem_localizacao' });
+  }
+  return new Promise((resolver) => {
+    geo.getCurrentPosition(
+      (posicao) => {
+        const { latitude, longitude, accuracy } = posicao?.coords ?? {};
+        if (![latitude, longitude, accuracy].every(Number.isFinite)) {
+          resolver({ ok: false, erro: 'localizacao_indisponivel' });
+        } else if (accuracy > PRECISAO_MAXIMA_M) {
+          resolver({ ok: false, erro: 'localizacao_imprecisa' });
+        } else {
+          resolver({ ok: true, local: { lat: latitude, lng: longitude, precisao: accuracy } });
+        }
+      },
+      (erro) => {
+        resolver({
+          ok: false,
+          erro: erro?.code === PERMISSAO_NEGADA ? 'localizacao_negada' : 'localizacao_indisponivel',
+        });
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: ESPERA_DA_LOCALIZACAO_MS,
+        maximumAge: IDADE_MAXIMA_DA_LOCALIZACAO_MS,
+      },
+    );
+  });
 }
 
 export function lerTokenDoHash(hash) {
@@ -78,15 +144,20 @@ export function proximoEstado(estado, evento) {
   return estado;
 }
 
-/** `biometria` é { desafio, passkey } vindo de assinarAbertura; sem ela o servidor recusa. */
-export async function pedirAbertura(token, fetchFn = globalThis.fetch, biometria = null) {
+/**
+ * `biometria` é { desafio, passkey } vindo de assinarAbertura e `local` é { lat, lng, precisao }
+ * vindo de obterLocal; sem qualquer um dos dois o servidor recusa.
+ */
+export async function pedirAbertura(token, fetchFn = globalThis.fetch, biometria = null, local = null) {
   try {
     const resposta = await fetchFn(ENDPOINT_PORTAO, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        biometria ? { token, desafio: biometria.desafio, passkey: biometria.passkey } : { token },
-      ),
+      body: JSON.stringify({
+        token,
+        ...(biometria ? { desafio: biometria.desafio, passkey: biometria.passkey } : {}),
+        ...(local ? { local } : {}),
+      }),
     });
     if (resposta.status === 429) {
       return { ok: false, erro: 'muitas_tentativas' };
@@ -133,6 +204,14 @@ function iniciarInterfacePortao() {
   let identificado = null;
   /** Só oferece "Ativar este celular" depois que uma abertura falha na biometria. */
   let aberturaFalhou = false;
+  /** A localização já foi permitida neste navegador? Consultado ao abrir a página, fora do toque. */
+  let localPermitido = false;
+  globalThis.navigator?.permissions
+    ?.query({ name: 'geolocation' })
+    .then((permissao) => {
+      localPermitido = permissao.state === 'granted';
+    })
+    .catch(() => {});
 
   const conviteValido = () => Boolean(ativacao && opcoes?.convite?.valido);
 
@@ -436,10 +515,20 @@ function iniciarInterfacePortao() {
     if (!opcoes) {
       resultado = { ok: false, erro: 'falha_na_biometria' };
     } else {
+      // O Face ID vem primeiro, direto no toque (o iPhone exige). A localização não precisa
+      // do toque; quando já está permitida, começa junto para não atrasar a abertura.
+      const adiantada = localPermitido ? obterLocal() : null;
       const assinatura = await assinarAbertura(opcoes);
-      resultado = assinatura.ok
-        ? await pedirAbertura(token, globalThis.fetch, assinatura)
-        : { ok: false, erro: assinatura.erro };
+      if (!assinatura.ok) {
+        resultado = { ok: false, erro: assinatura.erro };
+      } else {
+        estado.textContent = 'Conferindo se você está perto do portão…';
+        const posicao = await (adiantada ?? obterLocal());
+        localPermitido = posicao.ok || (localPermitido && posicao.erro !== 'localizacao_negada');
+        resultado = posicao.ok
+          ? await pedirAbertura(token, globalThis.fetch, assinatura, posicao.local)
+          : { ok: false, erro: posicao.erro };
+      }
     }
     ultimoErro = resultado.ok ? null : resultado.erro;
     aberturaFalhou = !resultado.ok && ERROS_DE_BIOMETRIA.has(resultado.erro);

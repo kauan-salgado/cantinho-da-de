@@ -17,6 +17,8 @@ const ENV = Object.freeze({
   TUYA_ACCESS_ID: 'id-de-teste',
   TUYA_ACCESS_SECRET: 'segredo-tuya-de-teste',
   TUYA_DEVICE_ID: 'aparelho-de-teste',
+  CASA_LAT: '0.000000',
+  CASA_LNG: '-25.000000',
 });
 const ENTRADA = new Date('2026-12-17T17:00:00Z');
 const SAIDA = new Date('2026-12-21T14:00:00Z');

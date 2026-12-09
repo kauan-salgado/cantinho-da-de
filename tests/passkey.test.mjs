@@ -16,6 +16,8 @@ const ENV = Object.freeze({
   TUYA_ACCESS_ID: 'id-de-teste',
   TUYA_ACCESS_SECRET: 'segredo-tuya-de-teste',
   TUYA_DEVICE_ID: 'aparelho-de-teste',
+  CASA_LAT: '0.000000',
+  CASA_LNG: '-25.000000',
 });
 const ORIGEM = 'https://cantinho-da-de.netlify.app';
 const PERIODO = { entrada: new Date('2026-12-17T17:00:00Z'), saida: new Date('2026-12-21T14:00:00Z') };
@@ -124,7 +126,7 @@ function montar({ env = ENV, agora = ANTES, banco = criarBanco() } = {}) {
     linhas,
     relogio,
     pedir: (corpo, method) => chamar(passkey, '/api/passkey', { token: TOKEN, ...corpo }, method),
-    abrir: (corpo) => chamar(portao, '/api/abrir-portao', { token: TOKEN, ...corpo }),
+    abrir: (corpo) => chamar(portao, '/api/abrir-portao', { token: TOKEN, local: { lat: 0.00018, lng: -25, precisao: 12 }, ...corpo }),
   };
 }
 

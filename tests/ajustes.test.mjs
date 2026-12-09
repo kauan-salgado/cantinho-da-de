@@ -32,6 +32,8 @@ const ENV = Object.freeze({
   TUYA_ACCESS_ID: 'id-de-teste',
   TUYA_ACCESS_SECRET: 'segredo-tuya-de-teste',
   TUYA_DEVICE_ID: 'aparelho-de-teste',
+  CASA_LAT: '0.000000',
+  CASA_LNG: '-25.000000',
 });
 const ORIGEM = 'https://cantinho-da-de.netlify.app';
 // 17/12 14h → 21/12 11h, horário de Brasília (UTC−3).
@@ -120,7 +122,7 @@ function montar(criar, caminho, { agora, banco = criarBanco() } = {}) {
 const abrirEm = (agora, ajustes) => {
   const m = montar(criarPortao, '/api/abrir-portao', { agora, banco: criarBanco({ ajustes }) });
   const desafio = criarDesafio({ reservaId: ID, agora, segredo: ENV.GATE_LINK_SECRET });
-  return m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio) }).then((r) => ({ ...r, m }));
+  return m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio), local: { lat: 0.00018, lng: -25, precisao: 12 } }).then((r) => ({ ...r, m }));
 };
 
 const pessoa = (i) => ({ nome: `Pessoa de Teste ${'ABCDEFGHIJ'[i]}`, cpf: CPFS[i] });
@@ -249,7 +251,7 @@ describe('ajustes: portão', () => {
     const agora = new Date('2026-12-18T12:00:00Z');
     const m = montar(criarPortao, '/api/abrir-portao', { agora, banco: criarBanco({ fora: true }) });
     const desafio = criarDesafio({ reservaId: ID, agora, segredo: ENV.GATE_LINK_SECRET });
-    const r = await m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio) });
+    const r = await m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio), local: { lat: 0.00018, lng: -25, precisao: 12 } });
     assert.deepEqual([r.status, r.corpo.error, m.banco.tuya.length], [502, 'falha_na_biometria', 0]);
   });
 
@@ -360,7 +362,7 @@ describe('ajustes: painel do anfitrião', () => {
     const agora = new Date('2026-12-17T13:30:00Z');
     const m = montar(criarPortao, '/api/abrir-portao', { agora, banco });
     const desafio = criarDesafio({ reservaId: ID, agora, segredo: ENV.GATE_LINK_SECRET });
-    const r = await m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio) });
+    const r = await m.pedir({ token: TOKEN_PORTAO, desafio, passkey: CELULAR.assinar(desafio), local: { lat: 0.00018, lng: -25, precisao: 12 } });
     assert.equal(r.status, 200);
   });
 

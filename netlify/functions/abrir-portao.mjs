@@ -1,5 +1,6 @@
 // POST /api/abrir-portao  —  corpo {"token": "<token da reserva>", "desafio": "...",
-//                                    "passkey": { id, clientDataJSON, authenticatorData, signature }}
+//                                    "passkey": { id, clientDataJSON, authenticatorData, signature },
+//                                    "local": { lat, lng, precisao }}
 // O link sozinho NÃO abre mais: é preciso a assinatura de um celular ativado nesta reserva,
 // feita depois do Face ID / biometria (ver /api/passkey e lib/webauthn.mjs). Vale para todo
 // link, inclusive os de família e de bloqueio manual (decisão do Kauan em 2026-12-07).
@@ -15,8 +16,11 @@
 //   https://docs.netlify.com/build/functions/environment-variables/  (process.env)
 //   https://docs.netlify.com/manage/security/secure-access-to-sites/rate-limiting/
 //
-// Ordem: método → configuração → corpo → token → biometria → Tuya. Token inválido ou
-// biometria que não confere nunca chegam à Tuya. Sem banco configurado, o portão NÃO abre
+// Ordem: método → configuração → corpo → token → biometria → distância → Tuya. Token
+// inválido, biometria que não confere ou celular longe da casa nunca chegam à Tuya.
+// A distância (lib/local.mjs) usa a posição que o navegador informa: até 100 m da casa
+// (CASA_LAT/CASA_LNG no env) e precisão de até 100 m. A posição não é gravada; no log vai
+// só dentro/fora do raio e a distância arredondada. Sem banco configurado, o portão NÃO abre
 // pelo link (falha fechada): resta o controle físico.
 // Janela de uso: exatamente do check-in ao check-out, sem folga. O horário pode ter sido
 // ajustado pelo anfitrião (lib/ajustes.mjs): o token é aceito com até 24 h de folga só para
@@ -30,6 +34,7 @@ import { reservaId } from './lib/cadastro.mjs';
 import { SupabaseErro, criarClienteSupabase, problemaDoSupabase } from './lib/supabase.mjs';
 import { FOLGA_DO_AJUSTE_MS, foraDoPeriodo, periodoEfetivo } from './lib/ajustes.mjs';
 import { desafioValido, verificarAssinatura } from './lib/webauthn.mjs';
+import { conferirLocal, lerCasa } from './lib/local.mjs';
 import {
   STATUS_POR_MOTIVO,
   emBrasilia,
@@ -38,7 +43,7 @@ import {
   responder,
 } from './lib/http.mjs';
 
-/** Token (~110) + desafio (~140) + a resposta do celular (~1 KB em base64url). */
+/** Token (~110) + desafio (~140) + a resposta do celular (~1 KB em base64url) + posição (~80). */
 export const TAMANHO_MAXIMO_CORPO = 4096;
 
 export const config = {
@@ -107,6 +112,11 @@ export function criarHandler({
       log.error(`abrir-portao: configuração ausente: ${faltando.join(', ')}`);
       return falha(500, 'configuracao_ausente');
     }
+    const casa = lerCasa(env);
+    if (!casa) {
+      log.error('abrir-portao: configuração ausente ou inválida: CASA_LAT, CASA_LNG (e CASA_RAIO_M, se usado)');
+      return falha(500, 'configuracao_ausente');
+    }
 
     const corpo = await lerObjetoJson(req, TAMANHO_MAXIMO_CORPO);
     const token = typeof corpo?.token === 'string' ? corpo.token : null;
@@ -157,6 +167,13 @@ export function criarHandler({
     });
     if (recusa) return recusa;
 
+    const perto = conferirLocal(casa, corpo.local);
+    if (!perto.ok) {
+      const detalhe = perto.distancia === undefined ? '' : `, a cerca de ${perto.distancia} m`;
+      log.warn(`abrir-portao: recusado na reserva ${id}: ${perto.motivo}${detalhe}`);
+      return falha(perto.motivo === 'localizacao_necessaria' ? 400 : 403, perto.motivo);
+    }
+
     let resultado;
     try {
       const cliente = criarClienteTuya({
@@ -184,7 +201,7 @@ export function criarHandler({
 
     log.info(
       `portão aberto em ${emBrasilia(instante)}; reserva de ${emBrasilia(periodo.entrada)} ` +
-        `a ${emBrasilia(periodo.saida)} (horário de Brasília)`,
+        `a ${emBrasilia(periodo.saida)} (horário de Brasília); dentro do raio, a cerca de ${perto.distancia} m`,
     );
     return responder(200, { success: true });
   };
