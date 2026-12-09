@@ -19,7 +19,12 @@ const ENV = Object.freeze({
   TUYA_ACCESS_SECRET: 'segredo-tuya-de-teste',
   TUYA_DEVICE_ID: 'aparelho-de-teste',
   GATE_LINK_SECRET: 'segredo-de-teste',
+  // Ponto inventado no meio do Atlântico: não é a casa.
+  CASA_LAT: '0.000000',
+  CASA_LNG: '-25.000000',
 });
+/** A uns 20 m da casa de teste, com GPS bom. */
+const PERTO = Object.freeze({ lat: 0.00018, lng: -25, precisao: 12 });
 const ENTRADA = new Date('2026-12-17T17:00:00Z');
 const SAIDA = new Date('2026-12-21T14:00:00Z');
 const AGORA = new Date('2026-12-18T12:34:56Z');
@@ -37,9 +42,9 @@ const ENV_COMPLETO = Object.freeze({
 const CELULAR = criarAutenticador({ origem: 'https://cantinho-da-de.netlify.app' });
 
 /** Corpo completo: token + desafio + assinatura do celular ativado. */
-function corpoCompleto(agora = AGORA, { celular = CELULAR, mudar } = {}) {
+function corpoCompleto(agora = AGORA, { celular = CELULAR, mudar, local = PERTO } = {}) {
   const desafio = criarDesafio({ reservaId: RESERVA, agora, segredo: ENV.GATE_LINK_SECRET });
-  return { token: TOKEN_VALIDO, desafio, passkey: celular.assinar(desafio, mudar) };
+  return { token: TOKEN_VALIDO, desafio, passkey: celular.assinar(desafio, mudar), ...(local ? { local } : {}) };
 }
 
 const json = (obj, status = 200) =>
@@ -408,5 +413,81 @@ describe('abrir-portao', () => {
     const { handler } = montar();
     const resp = await handler(post(corpoCompleto()));
     assert.match(resp.headers.get('cache-control') ?? '', /no-store/);
+  });
+});
+
+describe('abrir-portao: só abre perto da casa', () => {
+  // 0,001° de latitude são cerca de 111 m.
+  const A_90_M = { lat: 0.00081, lng: -25, precisao: 10 };
+  const A_120_M = { lat: 0.00108, lng: -25, precisao: 10 };
+
+  test('dentro do raio abre e o log traz só a distância arredondada', async () => {
+    const { handler, chamadas, logs } = montar();
+    const r = await ler(await handler(post(corpoCompleto(AGORA, { local: A_90_M }))));
+    assert.deepEqual(r, { status: 200, corpo: { success: true } });
+    assert.equal(chamadas.length, 3);
+    assert.match(logs.info[0], /dentro do raio, a cerca de 90 m/);
+    const tudo = JSON.stringify(logs);
+    assert.ok(!tudo.includes('0.00081') && !tudo.includes('-25'), 'a coordenada do hóspede não vai para o log');
+  });
+
+  test('fora do raio: 403 longe_do_portao, sem chamar a Tuya', async () => {
+    const { handler, chamadas, logs } = montar();
+    const r = await ler(await handler(post(corpoCompleto(AGORA, { local: A_120_M }))));
+    assert.deepEqual(r, { status: 403, corpo: { success: false, error: 'longe_do_portao' } });
+    assert.equal(chamadas.length, 0);
+    assert.ok(logs.warn.some((l) => /longe_do_portao, a cerca de 120 m/.test(l)));
+    assert.equal(logs.info.length, 0);
+  });
+
+  test('GPS impreciso: 403 localizacao_imprecisa, mesmo com o ponto em cima da casa', async () => {
+    const { handler, chamadas } = montar();
+    const local = { lat: 0, lng: -25, precisao: 101 };
+    const r = await ler(await handler(post(corpoCompleto(AGORA, { local }))));
+    assert.deepEqual(r, { status: 403, corpo: { success: false, error: 'localizacao_imprecisa' } });
+    assert.equal(chamadas.length, 0);
+  });
+
+  test('sem posição ou com posição malformada: 400 localizacao_necessaria, sem Tuya', async () => {
+    const ruins = [
+      null,
+      'perto',
+      [0, -25, 10],
+      {},
+      { lat: 0, lng: -25 },
+      { lat: '0', lng: -25, precisao: 10 },
+      { lat: 91, lng: -25, precisao: 10 },
+      { lat: 0, lng: -181, precisao: 10 },
+      { lat: 0, lng: -25, precisao: -1 },
+      { lat: Number.NaN, lng: -25, precisao: 10 },
+    ];
+    for (const local of ruins) {
+      const { handler, chamadas } = montar();
+      const corpo = { ...corpoCompleto(AGORA, { local: null }), ...(local === null ? {} : { local }) };
+      const r = await ler(await handler(post(corpo)));
+      assert.deepEqual([r.status, r.corpo.error, chamadas.length], [400, 'localizacao_necessaria', 0], JSON.stringify(local));
+    }
+  });
+
+  test('a posição só é olhada depois da biometria', async () => {
+    const { handler } = montar();
+    const corpo = { token: TOKEN_VALIDO, local: A_120_M };
+    const r = await ler(await handler(post(corpo)));
+    assert.equal(r.corpo.error, 'biometria_necessaria');
+  });
+
+  test('coordenada da casa inválida no env: 500 e nada abre', async () => {
+    for (const troca of [{ CASA_LAT: 'abc' }, { CASA_LAT: '95' }, { CASA_LNG: '1e2' }, { CASA_RAIO_M: '5' }, { CASA_RAIO_M: 'x' }]) {
+      const { handler, chamadas, logs } = montar({ env: { ...ENV_COMPLETO, ...troca } });
+      const r = await ler(await handler(post(corpoCompleto())));
+      assert.deepEqual([r.status, r.corpo.error, chamadas.length], [500, 'configuracao_ausente', 0]);
+      assert.ok(logs.error.some((l) => l.includes('CASA_LAT')));
+    }
+  });
+
+  test('CASA_RAIO_M muda o raio', async () => {
+    const { handler } = montar({ env: { ...ENV_COMPLETO, CASA_RAIO_M: '150' } });
+    const r = await ler(await handler(post(corpoCompleto(AGORA, { local: A_120_M }))));
+    assert.equal(r.status, 200);
   });
 });

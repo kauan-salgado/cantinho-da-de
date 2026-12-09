@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { criarTrava, lerTokenDoHash, mensagemErroPortao, pedirAbertura, proximoEstado } from '../portao.js';
+import { criarTrava, lerTokenDoHash, mensagemErroPortao, obterLocal, pedirAbertura, proximoEstado } from '../portao.js';
 
 const estadoParado = { status: 'parado', trava: 0, erro: null };
 
@@ -130,4 +130,46 @@ test('pedirAbertura trata erro de rede', async () => {
     throw new TypeError('network error');
   });
   assert.deepEqual(resultado, { ok: false, erro: 'falha_na_rede' });
+});
+
+const geoFalso = (resultado) => ({
+  getCurrentPosition(sucesso, falha, opcoes) {
+    geoFalso.opcoes = opcoes;
+    if (resultado.coords) sucesso(resultado);
+    else falha(resultado);
+  },
+});
+
+test('obterLocal pede posição precisa e recente e devolve só lat, lng e precisão', async () => {
+  const r = await obterLocal(geoFalso({ coords: { latitude: 0.5, longitude: -25.5, accuracy: 12, altitude: 3 } }));
+  assert.deepEqual(r, { ok: true, local: { lat: 0.5, lng: -25.5, precisao: 12 } });
+  assert.equal(geoFalso.opcoes.enableHighAccuracy, true);
+  assert.ok(geoFalso.opcoes.timeout <= 10_000 && geoFalso.opcoes.maximumAge <= 10_000);
+});
+
+test('obterLocal traduz negada, imprecisa, indisponível e navegador sem suporte', async () => {
+  assert.equal((await obterLocal(geoFalso({ code: 1 }))).erro, 'localizacao_negada');
+  assert.equal((await obterLocal(geoFalso({ code: 2 }))).erro, 'localizacao_indisponivel');
+  assert.equal((await obterLocal(geoFalso({ code: 3 }))).erro, 'localizacao_indisponivel');
+  assert.equal((await obterLocal(geoFalso({ coords: { latitude: 0, longitude: 0, accuracy: 2500 } }))).erro, 'localizacao_imprecisa');
+  assert.equal((await obterLocal(geoFalso({ coords: { latitude: 0, longitude: 0 } }))).erro, 'localizacao_indisponivel');
+  assert.equal((await obterLocal(null)).erro, 'sem_localizacao');
+});
+
+test('cada falha de localização tem mensagem própria', () => {
+  assert.match(mensagemErroPortao('localizacao_negada'), /iPhone.*Android/s);
+  assert.match(mensagemErroPortao('localizacao_imprecisa'), /Localização Precisa/);
+  assert.equal(mensagemErroPortao('longe_do_portao'), 'Aproxime-se do portão para abrir.');
+  assert.match(mensagemErroPortao('localizacao_indisponivel'), /toque de novo/);
+  assert.match(mensagemErroPortao('localizacao_necessaria'), /toque de novo/);
+  assert.match(mensagemErroPortao('sem_localizacao'), /Safari/);
+});
+
+test('pedirAbertura manda a posição junto com a biometria', async () => {
+  let corpo;
+  await pedirAbertura('aaa.bbb', async (_url, init) => {
+    corpo = JSON.parse(init.body);
+    return new Response(JSON.stringify({ success: true }));
+  }, { desafio: 'x.y', passkey: { id: 'abc' } }, { lat: 0.5, lng: -25.5, precisao: 12 });
+  assert.deepEqual(corpo, { token: 'aaa.bbb', desafio: 'x.y', passkey: { id: 'abc' }, local: { lat: 0.5, lng: -25.5, precisao: 12 } });
 });

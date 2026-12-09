@@ -232,6 +232,8 @@ describe('passkey.js + servidor: ativar e abrir', () => {
     TUYA_ACCESS_ID: 'id',
     TUYA_ACCESS_SECRET: 'segredo',
     TUYA_DEVICE_ID: 'aparelho',
+    CASA_LAT: '0.000000',
+    CASA_LNG: '-25.000000',
   };
   const PERIODO = { entrada: new Date('2026-12-17T17:00:00Z'), saida: new Date('2026-12-21T14:00:00Z') };
   const ID = reservaId(PERIODO);
@@ -306,7 +308,7 @@ describe('passkey.js + servidor: ativar e abrir', () => {
 
     const assinatura = await assinarAbertura(opcoes, celular);
     assert.equal(assinatura.ok, true);
-    assert.deepEqual(await pedirAbertura(TOKEN, fetchDaPagina, assinatura), { ok: true });
+    assert.deepEqual(await pedirAbertura(TOKEN, fetchDaPagina, assinatura, { lat: 0.00018, lng: -25, precisao: 12 }), { ok: true });
 
     // Só o link, sem biometria: o servidor recusa.
     assert.deepEqual(await pedirAbertura(TOKEN, fetchDaPagina), { ok: false, erro: 'biometria_necessaria' });

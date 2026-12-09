@@ -43,6 +43,9 @@ export const ENV_FALSO = Object.freeze({
   TUYA_ACCESS_ID: 'id-falso-da-tuya',
   TUYA_ACCESS_SECRET: 'segredo-falso-da-tuya',
   TUYA_DEVICE_ID: 'portao-de-mentira',
+  // Ponto inventado no meio do Atlântico: não é a casa.
+  CASA_LAT: '0.000000',
+  CASA_LNG: '-25.000000',
 });
 
 const TIPOS = Object.freeze({
